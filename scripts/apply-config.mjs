@@ -34,27 +34,12 @@ export function webSearchPathFor(env, home = homedir()) {
 	return existsSync(legacy) ? legacy : agent;
 }
 
-/**
- * Where @juicesharp/rpiv-todo reads its config (rpiv-config's resolveConfigDir): an absolute
- * XDG_CONFIG_HOME (after ~ expansion), else ~/.config; with XDG set, a legacy ~/.config file is
- * still read when the XDG one is absent, so that file is the one to edit.
- */
-export function todoConfigPathFor(env, home = homedir()) {
-	const legacy = join(home, ".config", "rpiv-todo", "config.json");
-	const raw = env.XDG_CONFIG_HOME?.trim();
-	const xdg = raw ? raw.replace(/^~(?=$|\/)/, home) : undefined;
-	if (!xdg || !isAbsolute(xdg)) return legacy;
-	const path = join(xdg, "rpiv-todo", "config.json");
-	return !existsSync(path) && existsSync(legacy) ? legacy : path;
-}
-
 function managedFiles(env, agentDir) {
 	return [
 		{ name: "settings", path: join(agentDir, "settings.json"), template: "settings.json", locked: true },
 		{ name: "subagent", path: join(agentDir, "extensions", "subagent", "config.json"), template: "subagent.json" },
 		{ name: "webSearch", path: webSearchPathFor(env), template: "web-search.json" },
 		{ name: "mcp", path: join(agentDir, "mcp.json"), template: "mcp.json" },
-		{ name: "todo", path: todoConfigPathFor(env), template: "rpiv-todo.json" },
 	];
 }
 

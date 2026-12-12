@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import lockfile from "proper-lockfile";
-import { applyConfig, todoConfigPathFor, webSearchPathFor } from "../scripts/apply-config.mjs";
+import { applyConfig, webSearchPathFor } from "../scripts/apply-config.mjs";
 import { applyLeaves, restoreLeaves, substitute, templateLeaves } from "../scripts/lib/config.mjs";
 
 describe("leaf helpers", () => {
@@ -100,7 +100,6 @@ describe("applyConfig on an agent dir", () => {
 
 		assert.equal(readJson(join(agentDir, "web-search.json")).provider, "openai");
 		assert.equal(readJson(join(agentDir, "extensions", "subagent", "config.json")).toolActivation, "eager");
-		assert.equal(readJson(join(root, "xdg", "rpiv-todo", "config.json")).guidance.promptGuidelines.length, 2);
 		assert.equal(statSync(join(agentDir, "web-search.json")).mode & 0o777, 0o600, "new files are private");
 
 		const backups = readdirSync(join(agentDir, ".mypi", "backups"));
@@ -124,7 +123,6 @@ describe("applyConfig on an agent dir", () => {
 		assert.deepEqual(readJson(join(agentDir, "settings.json")), before);
 		assert.deepEqual(readJson(join(agentDir, "mcp.json")), mcp);
 		assert.throws(() => statSync(join(agentDir, "web-search.json")), "a file mypi created is removed");
-		assert.throws(() => statSync(join(root, "xdg", "rpiv-todo", "config.json")));
 		assert.throws(() => statSync(join(agentDir, "extensions", "subagent", "config.json")));
 		assert.throws(() => statSync(join(agentDir, ".mypi", "state.json")));
 	});
@@ -223,12 +221,5 @@ describe("applyConfig on an agent dir", () => {
 		writeFileSync(join(root, "xdg", "pi", "web-search.json"), "{}");
 		assert.equal(webSearchPathFor({ XDG_CONFIG_HOME: join(root, "xdg") }, home), join(root, "xdg", "pi", "web-search.json"));
 		assert.equal(webSearchPathFor({ PI_CODING_AGENT_DIR: "/a" }, home), "/a/web-search.json");
-		assert.equal(todoConfigPathFor({}, home), join(home, ".config", "rpiv-todo", "config.json"));
-		assert.equal(todoConfigPathFor({ XDG_CONFIG_HOME: "/x" }, home), "/x/rpiv-todo/config.json");
-		assert.equal(todoConfigPathFor({ XDG_CONFIG_HOME: "relative" }, home), join(home, ".config", "rpiv-todo", "config.json"), "relative XDG ignored");
-		assert.equal(todoConfigPathFor({ XDG_CONFIG_HOME: "~/xdg" }, home), join(home, "xdg", "rpiv-todo", "config.json"), "~ expanded");
-		mkdirSync(join(home, ".config", "rpiv-todo"), { recursive: true });
-		writeFileSync(join(home, ".config", "rpiv-todo", "config.json"), "{}");
-		assert.equal(todoConfigPathFor({ XDG_CONFIG_HOME: "/x" }, home), join(home, ".config", "rpiv-todo", "config.json"), "legacy file still read when the XDG one is absent");
 	});
 });

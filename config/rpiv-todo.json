@@ -1,9 +1,0 @@
-{
-  "guidance": {
-    "promptSnippet": "Track multi-step work in a short todo list.",
-    "promptGuidelines": [
-      "Use `todo` for work with three or more steps or when the user gives a list of tasks; skip it for trivial or conversational requests.",
-      "Keep exactly one task in_progress; mark it completed as soon as it is fully done, never while tests fail or work is partial."
-    ]
-  }
-}

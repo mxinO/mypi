@@ -39,7 +39,7 @@
       "./node_modules/@juicesharp/rpiv-todo/index.ts",
       "./node_modules/pi-background-tasks/dist/extensions/background-tasks.js",
       "./node_modules/pi-google-workspace/extension.ts",
-      "./extensions/tool-filter.ts"
+      "./extensions/tool-trim.ts"
     ],
     "skills": [],
     "prompts": []

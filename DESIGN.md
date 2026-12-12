@@ -39,9 +39,10 @@ second copy of Pi into `node_modules`. `allow-git=root` permits the one git depe
 1. **Configuration** the plugin already supports (its own config file, Pi settings keys). Upstream
    updates cannot conflict with it; at worst a key is renamed, which the contract test catches.
 2. **Resource selection** in the `pi` manifest: keep some extension files, prompts or skills and
-   drop the rest. Also conflict-free. For a tool a plugin registers with no switch to turn it
-   off, `extensions/tool-filter.ts` (listed last) hides it from every request; the contract test
-   names each hidden tool, so a rename upstream fails it.
+   drop the rest. Also conflict-free. What a plugin puts in front of the model with no switch in
+   Pi's agent dir is trimmed by `extensions/tool-trim.ts` (listed last): it hides unwanted tools
+   from every request and replaces over-long tool guidance in the system prompt. The contract
+   test names each hidden tool and checks the replaced guidance, so a rename upstream fails it.
 3. **A patch**, only when 1 and 2 cannot do it. Patches live in `patches/` as
    [patch-package](https://github.com/ds300/patch-package) files keyed by package and version, and
    are applied by an explicit `install.sh` step that fails on any patch that no longer applies. Each patch is small, does one thing, and starts with a comment
@@ -67,8 +68,8 @@ Measured on the first request of a session (characters / 4):
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the subagent supervisor
 channel and its two tools (Claude Code's subagent tool has none), `bg_wait` (subagents run in the
-foreground; background tasks notify), and rpiv-todo's nine guideline bullets (replaced by two,
-close to Codex's plan tool). Left as shipped: rpiv-todo's schema (~850) and pi-background-tasks'
+foreground; background tasks notify), and rpiv-todo's nine guideline bullets (replaced by two in
+`extensions/tool-trim.ts`, close to what Claude Code and Codex ask of their plan tools). Left as shipped: rpiv-todo's schema (~850) and pi-background-tasks'
 guidance (~1k), which have no switch.
 
 ## What is in v1
@@ -77,7 +78,7 @@ guidance (~1k), which have no switch.
 |---|---|---|
 | Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search; `source_check` and its slash commands off. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
 | Subagents | `pi-subagents@0.90.0` (MIT) | Manifest: extension only, no prompts or skills. Config: all 16 `disabledFeatures`, `missions.enabled` and `scheduledRuns.enabled` false, `intercomBridge.mode: off`, slash commands off, `toolActivation: eager`; `contact_supervisor`, `subagent_supervisor` and `bg_wait` hidden. Settings: every builtin agent disabled except `delegate` (a general child close to the parent). |
-| Todo list | `@juicesharp/rpiv-todo@2.16.0` (MIT) | Config: two guideline bullets instead of nine. |
+| Todo list | `@juicesharp/rpiv-todo@2.16.0` (MIT) | `extensions/tool-trim.ts`: two guideline bullets instead of nine. Its own config lives in `~/.config/rpiv-todo/`, outside Pi's agent dir, so mypi does not write it. |
 | Background shell tasks | `pi-background-tasks@2.6.10` (ISC) | Manifest: `background-tasks.js` only; its `anthropic-attribution.js` replaces Pi's `anthropic` provider and is not loaded. Environment: `PI_BG_FEATURES=process` (no delegate, Fusion, attested runs or attribution), no shell telemetry wrapping, no update check. It writes task output under `.pi/tasks/` in the project. Declares Pi 0.81–0.84 only; works on 1.9.1 (live test). |
 | Google Docs, Sheets, Slides | `pi-google-workspace` (ours, git dependency) | Its extension via the manifest; its MCP server via the managed `mcp.json` entry. Replaces the current separate install. |
 
@@ -85,6 +86,9 @@ Search, todo, background tasks and subagents were checked live in RPC mode (no U
 `pi-google-workspace` is already in daily use.
 
 ## Configuration ownership
+
+mypi writes only Pi's own config locations; a plugin that keeps its config elsewhere (rpiv-todo
+uses `~/.config/rpiv-todo/`) is narrowed from `extensions/tool-trim.ts` instead.
 
 Plugins read their configuration from Pi's agent directory (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`),
 which also holds the user's sign-ins and models, and some plugins write back to the same files
@@ -97,7 +101,6 @@ never owns a whole file. It owns **leaf keys**:
 | `extensions/subagent/config.json` | `config/subagent.json` | every leaf in the template |
 | `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir) | `config/web-search.json` | every leaf in the template |
 | `mcp.json` | `config/mcp.json` | `mcpServers.google.command` / `args` / `description`; `exposure` only if absent |
-| `~/.config/rpiv-todo/config.json` (or `$XDG_CONFIG_HOME/rpiv-todo/`) | `config/rpiv-todo.json` | `guidance.*` |
 
 A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-config.mjs`:
 

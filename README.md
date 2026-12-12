@@ -41,8 +41,6 @@ backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
 - `extensions/subagent/config.json`: pi-subagents feature switches.
 - `web-search.json`: search through the hub's OpenAI Responses `web_search`.
 - `mcp.json`: the `google` server's command, arguments and description (`exposure` only if unset).
-- `~/.config/rpiv-todo/config.json`: shorter todo guidance for the model. This file is outside
-  Pi's agent dir, so it applies to every Pi setup on the machine that loads rpiv-todo.
 
 Managed values are re-applied on every install: change them in `config/` and reinstall.
 
