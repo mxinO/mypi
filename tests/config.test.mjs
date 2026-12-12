@@ -34,7 +34,7 @@ describe("leaf helpers", () => {
 		assert.equal(applyLeaves(document, template, prior).length, 0, "a $default leaf the user changed is left alone");
 
 		restoreLeaves(document, prior);
-		assert.deepEqual(document, { keep: true, a: { b: "user" } });
+		assert.deepEqual(document, { keep: true, a: { b: "user" }, d: "user-changed" }, "a value the user changed after mypi set it is kept");
 	});
 
 	test("a leaf dropped from the template is restored to its prior value", () => {
@@ -150,9 +150,54 @@ describe("applyConfig on an agent dir", () => {
 		assert.throws(() => statSync(join(agentDir, ".mypi")));
 	});
 
-	test("an unparsable file stops the run", () => {
+	test("an unparsable file stops the run before any file is written", () => {
+		const { real } = seedUserFiles();
+		const settingsBefore = readFileSync(real, "utf8");
 		writeFileSync(join(agentDir, "mcp.json"), "{ not json");
 		assert.throws(() => applyConfig({ mypiPath: mypi, env }), /mcp\.json/);
+		assert.equal(readFileSync(real, "utf8"), settingsBefore);
+		assert.throws(() => statSync(join(agentDir, "web-search.json")));
+		assert.throws(() => statSync(join(agentDir, ".mypi", "state.json")));
+	});
+
+	test("fix-then-rerun after a failure still uninstalls back to the original", () => {
+		const { real } = seedUserFiles();
+		const settingsBefore = readJson(real);
+		const mcpBefore = readFileSync(join(agentDir, "mcp.json"), "utf8");
+		writeFileSync(join(agentDir, "mcp.json"), "{ not json");
+		assert.throws(() => applyConfig({ mypiPath: mypi, env }));
+		writeFileSync(join(agentDir, "mcp.json"), mcpBefore, { mode: 0o600 });
+		applyConfig({ mypiPath: mypi, env });
+		applyConfig({ mypiPath: mypi, env, uninstall: true });
+		assert.deepEqual(readJson(real), settingsBefore);
+		assert.equal(readFileSync(join(agentDir, "mcp.json"), "utf8").trim(), mcpBefore.trim());
+		assert.throws(() => statSync(join(agentDir, "web-search.json")));
+	});
+
+	test("uninstall uses the file paths recorded at install", () => {
+		const xdg = join(root, "xdg");
+		mkdirSync(join(xdg, "pi"), { recursive: true });
+		writeFileSync(join(xdg, "pi", "web-search.json"), "{}");
+		// pi-web-access prefers PI_CODING_AGENT_DIR; record where install wrote, then uninstall
+		// from an environment that would resolve elsewhere.
+		applyConfig({ mypiPath: mypi, env });
+		const state = readJson(join(agentDir, ".mypi", "state.json"));
+		assert.equal(state.paths.webSearch, join(agentDir, "web-search.json"));
+	});
+
+	test("a value the user changes after install survives uninstall", () => {
+		seedUserFiles();
+		applyConfig({ mypiPath: mypi, env });
+		const path = join(agentDir, "web-search.json");
+		writeFileSync(path, JSON.stringify({ ...readJson(path), openaiSearchModel: "mine" }));
+		applyConfig({ mypiPath: mypi, env, uninstall: true });
+		assert.deepEqual(readJson(path), { openaiSearchModel: "mine" });
+	});
+
+	test("only packages the manifest loads are superseded", () => {
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:@juicesharp/rpiv-i18n"] }));
+		applyConfig({ mypiPath: mypi, env });
+		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:@juicesharp/rpiv-i18n", mypi]);
 	});
 
 	test("waits for Pi's settings lock and gives up if it is never released", () => {

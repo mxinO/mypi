@@ -80,7 +80,7 @@ const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Applies a template's leaves to a parsed file. `prior` maps a leaf's path key to the value it had
- * before mypi first managed it ({ existed, value }); it is updated in place for newly managed
+ * before mypi first managed it ({ existed, value, set }), where `set` is what mypi wrote; it is updated in place for newly managed
  * leaves, and leaves no longer in the template are restored and dropped from it.
  * Returns the list of changes; `document` is modified in place.
  */
@@ -102,6 +102,7 @@ export function applyLeaves(document, template, prior) {
 		if (!Object.hasOwn(prior, key)) {
 			prior[key] = current.exists ? { existed: true, value: structuredClone(current.value) } : { existed: false };
 		}
+		prior[key].set = structuredClone(leaf.value);
 		if (current.exists && sameJson(current.value, leaf.value)) continue;
 		setAt(document, leaf.path, leaf.value);
 		changes.push({ path: leaf.path, from: current.exists ? current.value : undefined, to: leaf.value });
@@ -118,6 +119,8 @@ export function restoreLeaves(document, prior) {
 
 function restoreLeaf(document, path, before) {
 	const current = getAt(document, path);
+	// A value changed since mypi set it is the user's now; leave it.
+	if (Object.hasOwn(before, "set") && current.exists && !sameJson(current.value, before.set)) return [];
 	if (before.existed) {
 		if (current.exists && sameJson(current.value, before.value)) return [];
 		setAt(document, path, before.value);

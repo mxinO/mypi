@@ -91,19 +91,18 @@ const formatJson = (value, previousText) =>
 	JSON.stringify(value, null, 2) + (previousText === undefined || previousText.endsWith("\n") ? "\n" : "");
 
 /**
- * The packages mypi bundles, by dependency key and by their own `package.json` name. A standalone
- * `settings.json` entry for one of them is superseded by mypi's.
+ * The packages whose resources mypi's manifest loads, by dependency key and by their own
+ * `package.json` name. A standalone `settings.json` entry for one of them is superseded by mypi's.
  */
 export function bundledPackageNames(repoDir) {
 	const pkg = JSON.parse(readFileSync(join(repoDir, "package.json"), "utf8"));
 	const names = new Set();
-	for (const key of Object.keys(pkg.dependencies ?? {})) {
-		const manifest = join(repoDir, "node_modules", key, "package.json");
-		if (!existsSync(manifest)) continue;
-		const dependency = JSON.parse(readFileSync(manifest, "utf8"));
-		if (!dependency.pi) continue;
-		names.add(key);
-		names.add(dependency.name);
+	for (const entry of Object.values(pkg.pi ?? {}).flat()) {
+		const match = typeof entry === "string" && entry.match(/^\.\/node_modules\/(@[^/]+\/[^/]+|[^/]+)\//);
+		if (!match) continue;
+		names.add(match[1]);
+		const manifest = join(repoDir, "node_modules", match[1], "package.json");
+		if (existsSync(manifest)) names.add(JSON.parse(readFileSync(manifest, "utf8")).name);
 	}
 	return names;
 }
@@ -119,14 +118,6 @@ function packageName(source, agentDir) {
 		return JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).name;
 	} catch {
 		return undefined;
-	}
-}
-
-function samePath(a, b) {
-	try {
-		return realpathSync(a) === realpathSync(b);
-	} catch {
-		return resolve(a) === resolve(b);
 	}
 }
 
@@ -189,64 +180,70 @@ function backup(agentDir, stamp, name, target) {
 function pruneBackups(agentDir) {
 	const root = join(agentDir, ".mypi", "backups");
 	if (!existsSync(root)) return;
+	// The oldest backup holds the files as they were before mypi; it is always kept.
 	const stamps = readdirSync(root).sort();
-	for (const stamp of stamps.slice(0, Math.max(0, stamps.length - BACKUPS_KEPT))) {
+	for (const stamp of stamps.slice(1, Math.max(1, stamps.length - (BACKUPS_KEPT - 1)))) {
 		rmSync(join(root, stamp), { recursive: true, force: true });
 	}
 }
 
 /**
  * Applies (or with `uninstall`, undoes) the managed configuration. Returns the changes per file.
+ *
+ * Every file is read and planned before anything is written, and the state (prior values, files
+ * mypi created) is saved before the first file write, so a failure never loses what `--uninstall`
+ * needs.
  */
 export function applyConfig({ mypiPath, env = process.env, dryRun = false, uninstall = false, repoDir = REPO_DIR, now = new Date() }) {
 	const agentDir = agentDirFor(env);
 	const statePath = join(agentDir, ".mypi", "state.json");
-	const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { version: 1, leaves: {} };
 	if (uninstall && !existsSync(statePath)) return [];
+	const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : { version: 1, leaves: {} };
+	state.created ??= {};
+	state.paths ??= {};
 	const stamp = now.toISOString().replace(/[:.]/g, "-");
-	const report = [];
-
-	for (const file of managedFiles(env, agentDir)) {
-		const release = file.locked && !dryRun ? lockSettings(file.path) : undefined;
-		try {
+	const files = managedFiles(env, agentDir).map((file) => ({ ...file, path: state.paths[file.name] ?? file.path }));
+	const settings = files.find((file) => file.locked);
+	const release = dryRun ? undefined : lockSettings(settings.path);
+	try {
+		const plans = [];
+		for (const file of files) {
 			const { target, text } = readTarget(file.path);
 			const document = parseJson(text, file.path);
 			const prior = (state.leaves[file.name] ??= {});
 			let changes;
 			if (uninstall) {
 				changes = restoreLeaves(document, prior);
-				if (file.name === "settings") changes.push(...restorePackages(document, state));
+				if (file === settings) changes.push(...restorePackages(document, state));
 			} else {
 				const template = substitute(JSON.parse(readFileSync(join(repoDir, "config", file.template), "utf8")), { MYPI: mypiPath });
 				changes = applyLeaves(document, template, prior);
-				if (file.name === "settings") changes.push(...applyPackages(document, state, mypiPath, agentDir, bundledPackageNames(repoDir)));
+				if (file === settings) changes.push(...applyPackages(document, state, mypiPath, agentDir, bundledPackageNames(repoDir)));
+				state.paths[file.name] = file.path;
 			}
-			const created = (state.created ??= {});
-			const removeFile = uninstall && created[file.name] && Object.keys(document).length === 0;
+			const remove = uninstall && state.created[file.name] && Object.keys(document).length === 0;
 			const next = formatJson(document, text);
-			if (changes.length > 0 && (removeFile || next !== text)) {
-				report.push({ file: file.path, changes });
-				if (!dryRun) {
-					if (text !== undefined) backup(agentDir, stamp, file.name, target);
-					if (removeFile) rmSync(target, { force: true });
-					else writeAtomic(target, next);
-					if (!uninstall && text === undefined) created[file.name] = true;
-				}
-			}
-		} finally {
-			release?.();
+			if (changes.length === 0 || (!remove && next === text)) continue;
+			if (!uninstall && text === undefined) state.created[file.name] = true;
+			plans.push({ file, target, text, next, remove, changes });
 		}
-	}
+		if (dryRun) return plans.map(({ file, changes }) => ({ file: file.path, changes }));
 
-	if (!dryRun) {
-		if (uninstall) rmSync(statePath, { force: true });
-		else {
+		if (!uninstall) {
 			mkdirSync(dirname(statePath), { recursive: true, mode: 0o700 });
 			writeAtomic(statePath, JSON.stringify(state, null, 2) + "\n");
 		}
+		for (const { file, target, text, next, remove } of plans) {
+			if (text !== undefined) backup(agentDir, stamp, file.name, target);
+			if (remove) rmSync(target, { force: true });
+			else writeAtomic(target, next);
+		}
+		if (uninstall) rmSync(statePath, { force: true });
 		pruneBackups(agentDir);
+		return plans.map(({ file, changes }) => ({ file: file.path, changes }));
+	} finally {
+		release?.();
 	}
-	return report;
 }
 
 function parseArgs(argv) {
