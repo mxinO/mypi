@@ -87,8 +87,6 @@ describe("applyConfig on an agent dir", () => {
 		const settings = readJson(join(agentDir, "settings.json"));
 		assert.equal(settings.defaultModel, "m");
 		assert.deepEqual(settings.packages, ["../other", mypi], "superseded package dropped, mypi added");
-		assert.equal(settings.subagents.agentOverrides.scout.disabled, true);
-		assert.equal(settings.subagents.agentOverrides.delegate, undefined, "delegate stays enabled");
 		assert.ok(lstatSync(join(agentDir, "settings.json")).isSymbolicLink(), "symlink kept");
 		assert.equal(readJson(real).defaultModel, "m", "written through to the real file");
 
@@ -99,7 +97,6 @@ describe("applyConfig on an agent dir", () => {
 		assert.equal(statSync(join(agentDir, "mcp.json")).mode & 0o777, 0o600, "mode kept");
 
 		assert.equal(readJson(join(agentDir, "web-search.json")).provider, "openai");
-		assert.equal(readJson(join(agentDir, "extensions", "subagent", "config.json")).toolActivation, "eager");
 		assert.equal(statSync(join(agentDir, "web-search.json")).mode & 0o777, 0o600, "new files are private");
 
 		const backups = readdirSync(join(agentDir, ".mypi", "backups"));
@@ -123,16 +120,15 @@ describe("applyConfig on an agent dir", () => {
 		assert.deepEqual(readJson(join(agentDir, "settings.json")), before);
 		assert.deepEqual(readJson(join(agentDir, "mcp.json")), mcp);
 		assert.throws(() => statSync(join(agentDir, "web-search.json")), "a file mypi created is removed");
-		assert.throws(() => statSync(join(agentDir, "extensions", "subagent", "config.json")));
 		assert.throws(() => statSync(join(agentDir, ".mypi", "state.json")));
 	});
 
 	test("standalone installs of bundled plugins are superseded, others kept", () => {
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-web-access@0.40.0", { source: "npm:pi-subagents" }, "npm:pi-unrelated", "git:github.com/x/y"] }));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-web-access@0.40.0", { source: "npm:pi-background-tasks" }, "npm:pi-unrelated", "git:github.com/x/y"] }));
 		applyConfig({ mypiPath: mypi, env });
 		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-unrelated", "git:github.com/x/y", mypi]);
 		applyConfig({ mypiPath: mypi, env, uninstall: true });
-		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-web-access@0.40.0", { source: "npm:pi-subagents" }, "npm:pi-unrelated", "git:github.com/x/y"]);
+		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-web-access@0.40.0", { source: "npm:pi-background-tasks" }, "npm:pi-unrelated", "git:github.com/x/y"]);
 	});
 
 	test("a new mypi path replaces the old entry", () => {

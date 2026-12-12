@@ -4,8 +4,10 @@
 
 Pi ships four tools (`read`, `bash`, `edit`, `write`) and MCP. Codex and Claude Code also give the
 model web search and fetch, subagents, a todo list and background shell tasks. `mypi` fills those
-gaps by **collecting existing popular Pi plugins and MCP servers**, not by writing our own, and
-narrows each one down to what we need.
+gaps by **collecting existing popular Pi plugins and MCP servers** and narrowing each one down to
+what we need. Where no plugin matches what Claude Code and Codex do, and matching it would take a
+fork or a large patch, mypi writes a small tool of its own instead (todo list, command guard,
+subagents).
 
 Requirements:
 
@@ -15,7 +17,7 @@ Requirements:
 3. The same install serves interactive `pi` and Pi workers driven over RPC (`pi --mode rpc`).
 4. No secrets in the repo.
 
-Non-goals: writing replacement plugins; publishing to npm; supporting Pi versions other than the
+Non-goals: replacing a plugin that config or a small patch can fix; publishing to npm; supporting Pi versions other than the
 one pinned in `package.json` `engines`.
 
 ## How it is built: one Pi package that bundles other Pi packages
@@ -39,9 +41,7 @@ second copy of Pi into `node_modules`. `allow-git=root` permits the one git depe
 1. **Configuration** the plugin already supports (its own config file, Pi settings keys). Upstream
    updates cannot conflict with it; at worst a key is renamed, which the contract test catches.
 2. **Resource selection** in the `pi` manifest: keep some extension files, prompts or skills and
-   drop the rest. Also conflict-free. For a tool a plugin registers with no switch to turn it
-   off, `extensions/tool-filter.ts` (listed last) hides it from every request; the contract test
-   names each hidden tool, so a rename upstream fails it.
+   drop the rest. Also conflict-free.
 3. **A patch**, only when 1 and 2 cannot do it. Patches live in `patches/` as
    [patch-package](https://github.com/ds300/patch-package) files keyed by package and version, and
    are applied by an explicit `install.sh` step that fails on any patch that no longer applies. Each patch is small, does one thing, and starts with a comment
@@ -63,16 +63,54 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi, plugins as shipped | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~1.6k | ~3.6k | ~5.2k |
+| mypi | ~1.6k | ~3.1k | ~4.7k |
 
-Trimmed against Claude Code and Codex: `source_check` (neither has it), the subagent supervisor
-channel and its two tools (Claude Code's subagent tool has none), `bg_wait` (subagents run in the
-foreground; background tasks notify), and the todo plugin (replaced by mypi's own ~200-token
-`todo_write`, see below). Left as shipped: pi-background-tasks' guidance (~1k), which has no switch.
+Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
+subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below). Left as shipped:
+pi-background-tasks' guidance (~1k), which has no switch.
+
+### The subagent tool is mypi's own
+
+Claude Code, Codex and DeepSeek Harness run a subagent in the same process as the parent: a fresh
+conversation in the same harness (same instructions, AGENTS.md, skills, MCP, safety policy, model),
+returning only its final answer. The popular Pi plugin (`pi-subagents`) runs its foreground
+children with no extensions at all, so a child had none of mypi (no guard, no rule, no web; checked
+live: a child deleted a directory with `rm -rf`), and it ships a detached runner, async mode and
+a dozen supervisor features. `extensions/agent.ts` does what the three references do, on Pi's own
+SDK:
+
+- The child is an in-process session built the way Pi's CLI builds one
+  (`createAgentSessionServices` + `createAgentSessionRuntime`): the user's settings and packages,
+  the parent's CLI resource flags (`-e`, `--no-extensions`, `--no-mcp`, skills, system-prompt
+  flags; read with Pi's own `parseArgs`), Pi's built-in MCP / codemode / tool_search extensions,
+  the parent's project trust, model and thinking level. Disposing it runs `session_shutdown`, so
+  its MCP servers, timers and background tasks stop (the child is told its background tasks end
+  with it). Measured: the child starts ~60 ms after the call, and the parent grows a few MB per
+  call; a separate `pi` process costs ~150 MB and ~0.5 s.
+- The child gets the parent's active tools, so `--tools` or a runtime read-only mode carries over,
+  minus `agent`: children cannot start children (`excludeTools`, a hard registry filter). Several calls in one
+  message run in parallel (Pi runs sibling tool calls concurrently), at most 4 at a time. An abort
+  of the parent aborts the child, also while it waits for a slot or loads.
+- `agent({ description, prompt, model?, thinking? })`: Claude Code's and DeepSeek's
+  `description`/`prompt`, Codex's and Claude Code's optional model and effort overrides, which
+  default to the parent's and are set only when the user, AGENTS.md or a skill asks.
+- Delegation only when the user, AGENTS.md or a skill explicitly asks (Codex's policy). The child
+  gets one system-prompt bullet: the task comes from an agent, not the user, so actions mypi's
+  rule reserves for "the user asked" need the task to say so; never revert or stash others'
+  changes; stop and report when the way forward is destructive or unclear.
+- Not included (each can be added without changing the tool's shape): background runs, messages
+  to a running or finished child, named agent types, forking the parent's history. A child has no
+  UI, so `pi-google-workspace` refuses its confirm-gated writes; a parent started with `--api-key`
+  or on a llama.cpp model cannot pass that to a child.
+
+The text was drafted from Codex's `spawn_agent`, Claude Code's `Agent` and DeepSeek's `subagent`
+and reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini. The live tests check a
+child's answer and system prompt, the guard inside a child, two parallel children, and an abort
+killing a child's command.
 
 ### The todo tool is mypi's own
 
-`extensions/todo.ts` is the one tool mypi writes itself. Every popular Pi todo plugin edits items
+Every popular Pi todo plugin edits items
 by id; Codex (`update_plan`), Claude Code (`TodoWrite`) and DeepSeek Harness (`todo_write`) all
 send the whole list on every call, which models are trained on and which cannot drift. The only
 whole-list Pi plugin hard-codes a Chinese reminder that rewrites the system prompt (a cache miss).
@@ -116,7 +154,7 @@ tests port Codex's cases; the live test checks the block on Gemini, Claude and G
 | Gap | Plugin (pinned) | Narrowing |
 |---|---|---|
 | Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search; `source_check` and its slash commands off. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
-| Subagents | `pi-subagents@0.90.0` (MIT) | Manifest: extension only, no prompts or skills. Config: all 16 `disabledFeatures`, `missions.enabled` and `scheduledRuns.enabled` false, `intercomBridge.mode: off`, slash commands off, `toolActivation: eager`; `contact_supervisor`, `subagent_supervisor` and `bg_wait` hidden. Settings: every builtin agent disabled except `delegate` (a general child close to the parent). |
+| Subagents | mypi's `extensions/agent.ts` | See "The subagent tool is mypi's own". |
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell tasks | `pi-background-tasks@2.6.10` (ISC) | Manifest: `background-tasks.js` only; its `anthropic-attribution.js` replaces Pi's `anthropic` provider and is not loaded. Environment: `PI_BG_FEATURES=process` (no delegate, Fusion, attested runs or attribution), no shell telemetry wrapping, no update check. It writes task output under `.pi/tasks/` in the project. Declares Pi 0.81–0.84 only; works on 1.9.1 (live test). |
 | Google Docs, Sheets, Slides | `pi-google-workspace` (ours, git dependency) | Its extension via the manifest; its MCP server via the managed `mcp.json` entry. Replaces the current separate install. |
@@ -135,8 +173,7 @@ never owns a whole file. It owns **leaf keys**:
 
 | File | Template | Managed leaves |
 |---|---|---|
-| `settings.json` | `config/settings.json` | `subagents.agentOverrides.<agent>.disabled`, plus the `mypi` entry in `packages` |
-| `extensions/subagent/config.json` | `config/subagent.json` | every leaf in the template |
+| `settings.json` | `config/settings.json` | the `mypi` entry in `packages` |
 | `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir) | `config/web-search.json` | every leaf in the template |
 | `mcp.json` | `config/mcp.json` | `mcpServers.google.command` / `args` / `description`; `exposure` only if absent |
 
@@ -186,9 +223,8 @@ would break them. So `install.sh` (also the update command, after `git pull`):
 `npm run upgrade -- <pkg>@<version>`: bump the exact pin, refresh `package-lock.json`, re-apply
 patches (a patch that no longer applies fails the run), run the tests, commit. Then `install.sh`.
 
-Patch stability differs by plugin: `pi-subagents` ships only a bundle with hashed chunk names, so
-it must stay patch-free (config and selection only). `pi-web-access` ships its `.ts` sources; if
-it ever needs a patch, the manifest points at `index.ts` and the patch edits source, not `dist`.
+Patch stability differs by plugin: `pi-web-access` ships its `.ts` sources; if it ever needs a
+patch, the manifest points at `index.ts` and the patch edits source, not `dist`.
 
 ## RPC hosts
 
@@ -206,7 +242,8 @@ they get `mypi` like interactive `pi`. Later, a worker can be isolated with
   reports the registered tools and commands, which must equal the expected sets exactly. An
   upstream that adds a tool or command fails until we decide to keep or drop it.
 - **Live (`MYPI_LIVE=1`, needs the user's `auth.json`/`models.json`, linked not copied):** one web
-  search, one todo update, one background task, one `delegate` subagent, each asserting the
+  search, one todo update, a blocked forced `rm`, one background task, and subagents (answer and
+  system prompt, the guard inside a child, two in parallel, an abort), each asserting the
   observable effect (a fresh source URL, todo state, the task's output line, the child's answer).
 
 ## Upstream work (optional, removes config or patches later)

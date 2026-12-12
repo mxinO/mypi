@@ -9,14 +9,14 @@ const ACTIVE_TOOLS = [
 	"bash", "edit", "read", "write",
 	// pi-web-access (source_check off in its config)
 	"fetch_content", "get_search_content", "web_search",
-	// pi-subagents (supervisor tools and bg_wait hidden by extensions/tool-filter.ts)
-	"subagent",
+	// extensions/agent.ts
+	"agent",
 	// extensions/todo.ts
 	"todo_write",
 	// pi-background-tasks (PI_BG_FEATURES=process)
 	"bg_kill", "bg_logs", "bg_run", "bg_status",
 ];
-const INACTIVE_TOOLS = ["bg_wait", "contact_supervisor", "find", "grep", "ls", "powershell", "subagent_launch", "subagent_supervisor", "web_enable"];
+const INACTIVE_TOOLS = ["find", "grep", "ls", "powershell", "web_enable"];
 const COMMANDS = [
 	"bg", "bg-clear", "bg-tasks", "bg-update", "jobs", "kill", "logs", "tasks", // pi-background-tasks
 ];
@@ -36,9 +36,6 @@ test("registered but inactive tools", () => {
 test("commands", () => assert.deepEqual(loaded.commands, [...COMMANDS].sort()));
 test("todo_write adds nothing to the system prompt (its guidance is in the tool definition)", () => {
 	assert.doesNotMatch(prompt, /todo_write/);
-});
-test("hidden tools are not in the system prompt", () => {
-	for (const name of ["bg_wait", "contact_supervisor", "subagent_supervisor"]) assert.doesNotMatch(prompt, new RegExp(`^- ${name}:`, "m"));
 });
 test("the destructive-command rule is in the system prompt", () => {
 	assert.ok(prompt.includes(`- ${RULE}`), "extensions/command-guard.ts adds its rule to <rules>");

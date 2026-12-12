@@ -37,7 +37,6 @@ export function webSearchPathFor(env, home = homedir()) {
 function managedFiles(env, agentDir) {
 	return [
 		{ name: "settings", path: join(agentDir, "settings.json"), template: "settings.json", locked: true },
-		{ name: "subagent", path: join(agentDir, "extensions", "subagent", "config.json"), template: "subagent.json" },
 		{ name: "webSearch", path: webSearchPathFor(env), template: "web-search.json" },
 		{ name: "mcp", path: join(agentDir, "mcp.json"), template: "mcp.json" },
 	];

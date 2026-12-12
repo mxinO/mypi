@@ -2,13 +2,13 @@
 
 A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
 configuration, resource selection and (only when unavoidable) small patches. Each plugin is held
-to the context Claude Code and Codex spend on the same job: a session's first request is ~5.2k
+to the context Claude Code and Codex spend on the same job: a session's first request is ~4.7k
 tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
 |---|---|---|
 | Web search and fetch, through an inference hub | `pi-web-access` | `web_search`, `fetch_content`, `get_search_content` |
-| Subagents (one general `delegate` agent) | `pi-subagents` | `subagent` |
+| Subagents (like Claude Code's and Codex's: same harness, in-process, parallel) | mypi (`extensions/agent.ts`) | `agent` |
 | Todo list (whole-list, like Codex and Claude Code) | mypi (`extensions/todo.ts`) | `todo_write` |
 | Background shell processes | `pi-background-tasks` | `bg_run`, `bg_status`, `bg_logs`, `bg_kill` |
 | Google Docs, Sheets, Slides | `pi-google-workspace` | MCP server `google` (deferred) |
@@ -37,9 +37,7 @@ Only the keys in `config/`, never whole files; everything else in those files is
 key had before are recorded in `~/.pi/agent/.mypi/state.json` (for `--uninstall`), and each run
 backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
 
-- `settings.json`: the `mypi` package entry (replacing a standalone `pi-google-workspace` entry)
-  and `subagents.agentOverrides` disabling every builtin agent except `delegate`.
-- `extensions/subagent/config.json`: pi-subagents feature switches.
+- `settings.json`: the `mypi` package entry (replacing a standalone `pi-google-workspace` entry).
 - `web-search.json`: search through the hub's OpenAI Responses `web_search`.
 - `mcp.json`: the `google` server's command, arguments and description (`exposure` only if unset).
 
@@ -62,7 +60,7 @@ Then commit and run `./install.sh`.
 
 ```sh
 npm test            # manifest, configuration, and an offline Pi session (contract)
-npm run test:live   # one real web search, todo, background task and subagent (uses your model;
+npm run test:live   # real web search, todo, guard, background task and subagents (uses your model;
                     # MYPI_LIVE_MODEL=<id> picks another model of the same provider)
 ```
 
