@@ -1,0 +1,152 @@
+# mypi: a full-featured Pi harness from popular community plugins
+
+## Goal
+
+Pi ships four tools (`read`, `bash`, `edit`, `write`) and MCP. Codex and Claude Code also give the
+model web search and fetch, subagents, a todo list and background shell tasks. `mypi` fills those
+gaps by **collecting existing popular Pi plugins and MCP servers**, not by writing our own, and
+narrows each one down to what we need.
+
+Requirements:
+
+1. **One command installs everything**, plugins and their configuration, on a fresh machine.
+2. **Upstream updates stay mergeable.** Taking a new upstream version must be a version bump plus,
+   at worst, re-applying a small patch, never a hand-merge of a fork.
+3. The same install serves interactive `pi` and Pi workers driven over RPC (`pi --mode rpc`).
+4. No secrets in the repo.
+
+Non-goals: writing replacement plugins; publishing to npm; supporting Pi versions other than the
+one pinned in `package.json` `engines`.
+
+## How it is built: one Pi package that bundles other Pi packages
+
+`mypi` is an ordinary local Pi package. Pi's package docs allow a package to depend on other Pi
+packages and list their resources by `node_modules` path. `package.json`:
+
+- `dependencies` pins every upstream plugin to an **exact** version (no `^`).
+- The `pi` manifest lists **only the resources we keep**. Anything not listed (an upstream's
+  prompts, skills, or an extension file we do not want) never loads.
+- Host packages (`@earendil-works/pi-*`, `typebox`) stay out of `dependencies`, as Pi requires.
+
+Pi installs nothing for a local package, so the install script runs `npm ci` itself. Manifest
+entries name exact files, never directories (a directory without an index loads every `.js` in
+it), and Pi silently skips a missing path, so a test checks every entry. `.npmrc` sets
+`legacy-peer-deps=true`: plugins declare Pi itself as a peer, and npm would otherwise install a
+second copy of Pi into `node_modules`. `allow-git=root` permits the one git dependency.
+
+## Three ways to narrow a plugin, in order of preference
+
+1. **Configuration** the plugin already supports (its own config file, Pi settings keys). Upstream
+   updates cannot conflict with it; at worst a key is renamed, which the contract test catches.
+2. **Resource selection** in the `pi` manifest: keep some extension files, prompts or skills and
+   drop the rest. Also conflict-free.
+3. **A patch**, only when 1 and 2 cannot do it. Patches live in `patches/` as
+   [patch-package](https://github.com/ds300/patch-package) files keyed by package and version, and
+   are applied by an explicit `install.sh` step that fails on any patch that no longer applies. Each patch is small, does one thing, and starts with a comment
+   linking the upstream issue or PR that would make it unnecessary. When upstream merges the fix,
+   the patch is deleted.
+
+A failed patch is redone against the new version with patch-package's normal workflow (edit in
+`node_modules`, `npx patch-package <pkg>`).
+
+## What is in v1
+
+| Gap | Plugin (pinned) | Narrowing |
+|---|---|---|
+| Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
+| Subagents | `pi-subagents@0.90.0` (MIT) | Manifest: extension only, no prompts or skills. Config: all 16 `disabledFeatures`, `missions.enabled` and `scheduledRuns.enabled` false, slash commands off, `toolActivation: eager`. Settings: every builtin agent disabled except `delegate` (a general child close to the parent). |
+| Todo list | `@juicesharp/rpiv-todo@2.16.0` (MIT) | None expected. |
+| Background shell tasks | `pi-background-tasks@2.6.10` (ISC) | Manifest: `background-tasks.js` only; its `anthropic-attribution.js` replaces Pi's `anthropic` provider and is not loaded. Environment: `PI_BG_FEATURES=process` (no delegate, Fusion, attested runs or attribution), no shell telemetry wrapping, no update check. It writes task output under `.pi/tasks/` in the project. Declares Pi 0.81–0.84 only; works on 1.9.1 (live test). |
+| Google Docs, Sheets, Slides | `pi-google-workspace` (ours, git dependency) | Its extension via the manifest; its MCP server via the managed `mcp.json` entry. Replaces the current separate install. |
+
+Search, todo, background tasks and subagents were checked live in RPC mode (no UI) on Pi 1.9.1;
+`pi-google-workspace` is already in daily use.
+
+## Configuration ownership
+
+Plugins read their configuration from Pi's agent directory (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`),
+which also holds the user's sign-ins and models, and some plugins write back to the same files
+(pi-web-access's curator saves `web-search.json`; Pi's `/mcp` saves `enabled`/`exposure`). So `mypi`
+never owns a whole file. It owns **leaf keys**:
+
+| File | Template | Managed leaves |
+|---|---|---|
+| `settings.json` | `config/settings.json` | `subagents.agentOverrides.<agent>.disabled`, plus the `mypi` entry in `packages` |
+| `extensions/subagent/config.json` | `config/subagent.json` | every leaf in the template |
+| `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir) | `config/web-search.json` | every leaf in the template |
+| `mcp.json` | `config/mcp.json` | `mcpServers.google.command` / `args` / `description`; `exposure` only if absent |
+
+A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-config.mjs`:
+
+- **Enforced on every run:** a managed leaf is set to the template value (templates may use
+  `${MYPI}` for the installed package path). Change a managed value in `config/`, not by hand.
+- **Prior values are recorded** in `~/.pi/agent/.mypi/state.json` the first time a leaf is taken
+  over (value, or "absent"). `--uninstall` restores exactly those, removes the `mypi` package entry
+  and restores package entries `mypi` superseded (the standalone `pi-google-workspace`).
+- **Superseded packages:** a `packages` entry whose resolved directory's `package.json` name is
+  `pi-google-workspace` is removed (and recorded), since `mypi` bundles it.
+- **Safe writes:** `settings.json` is written under the same `proper-lockfile` lock Pi uses; every
+  file is written temp-file-then-rename on the symlink's real path, keeping the original mode
+  (`mcp.json` stays `0600`). Each run first copies the files it will change to
+  `~/.pi/agent/.mypi/backups/<timestamp>/` (mode `0700`), keeping the newest 10.
+- `--dry-run` prints the leaf changes and writes nothing. Re-running is idempotent.
+- No secrets: keys are `!command` sources that read Pi's own `auth.json` at request time.
+
+Environment-only switches (pi-background-tasks reads `PI_BG_FEATURES` etc. only from the
+environment) are set by `mypi`'s own first extension, `extensions/env-defaults.ts`, before the
+plugins activate; a value the user exports wins.
+
+## One-command install, and upgrades that do not break running Pi processes
+
+```sh
+git clone git@github.com:mxinO/mypi.git && mypi/install.sh
+```
+
+An RPC host may keep Pi workers running for hours, on several machines sharing one home directory, and the plugins
+load modules lazily from `node_modules`. Reinstalling in place (`npm ci` deletes `node_modules`)
+would break them. So `install.sh` (also the update command, after `git pull`):
+
+1. Checks `node`, `npm` and `pi` versions against `package.json` `engines`.
+2. Copies the repo's tracked and unignored files into a new release directory
+   `~/.pi/mypi/releases/<timestamp>-<sha>/` and runs `npm ci` there, then
+   `npx patch-package --error-on-fail --error-on-warn` as an explicit step.
+3. Runs the offline tests in the release (manifest, config, contract). Any failure stops here and
+   leaves the active release untouched.
+4. Atomically repoints `~/.pi/mypi/current` at the new release, then runs `apply-config`, which
+   registers `~/.pi/mypi/current` in `settings.json` `packages`.
+5. Prunes releases older than the newest three **and** older than 7 days, so a long-running
+   process keeps the files it already loaded.
+
+## Upgrading a plugin
+
+`npm run upgrade -- <pkg>@<version>`: bump the exact pin, refresh `package-lock.json`, re-apply
+patches (a patch that no longer applies fails the run), run the tests, commit. Then `install.sh`.
+
+Patch stability differs by plugin: `pi-subagents` ships only a bundle with hashed chunk names, so
+it must stay patch-free (config and selection only). `pi-web-access` ships its `.ts` sources; if
+it ever needs a patch, the manifest points at `index.ts` and the patch edits source, not `dist`.
+
+## RPC hosts
+
+None needed for v1: Pi workers started over RPC load the user's Pi settings, so on hosts sharing `~/.pi`
+they get `mypi` like interactive `pi`. Later, a worker can be isolated with
+`--no-extensions -e ~/.pi/mypi/current`.
+
+## Tests
+
+- **Manifest:** every manifest entry exists and is a file; no `node_modules/@earendil-works`.
+- **Config (unit):** leaf merge, `${MYPI}` substitution, prior-value recording and `--uninstall`
+  round trip, superseded package removal and restore, mode and symlink preserved, idempotence.
+- **Contract (offline):** `pi --mode rpc --no-extensions --no-mcp -e <release>` with a temporary
+  `PI_CODING_AGENT_DIR` holding the managed configs and a fixed environment; a test-only extension
+  reports the registered tools and commands, which must equal the expected sets exactly. An
+  upstream that adds a tool or command fails until we decide to keep or drop it.
+- **Live (`MYPI_LIVE=1`, needs the user's `auth.json`/`models.json`, linked not copied):** one web
+  search, one todo update, one background task, one `delegate` subagent, each asserting the
+  observable effect (a fresh source URL, todo state, the task's output line, the child's answer).
+
+## Upstream work (optional, removes config or patches later)
+
+- `pi-web-access`: accept a full Perplexity search URL (`perplexitySearchUrl`) and never send the
+  Perplexity key to `api.perplexity.ai` when only that URL is set. Then the hub's raw Perplexity
+  search becomes the primary search and GPT search the fallback.
