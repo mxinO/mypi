@@ -33,3 +33,16 @@ test("the lockfile matches package.json", () => {
 		assert.ok(lock.packages[`node_modules/${name}`], `${name} missing from package-lock.json`);
 	}
 });
+
+test("every builtin pi-subagents agent except delegate is disabled", async () => {
+	const { readdirSync } = await import("node:fs");
+	const settings = JSON.parse(readFileSync(join(REPO_DIR, "config", "settings.json"), "utf8"));
+	const overrides = settings.subagents.agentOverrides;
+	const builtins = readdirSync(join(REPO_DIR, "node_modules", "pi-subagents", "agents"))
+		.filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -3));
+	for (const agent of builtins) {
+		if (agent === "delegate") continue;
+		assert.equal(overrides[agent]?.disabled, true, `builtin agent ${agent} (new upstream?) is not disabled in config/settings.json`);
+	}
+	assert.ok(builtins.includes("delegate"), "the delegate agent mypi relies on still exists");
+});

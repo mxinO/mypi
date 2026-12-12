@@ -4,7 +4,7 @@
 #
 #   ./install.sh               install or update
 #   ./install.sh --dry-run     show the configuration changes only
-#   ./install.sh --uninstall   restore the configuration mypi changed and remove ~/.pi/mypi
+#   ./install.sh --uninstall   restore the configuration mypi changed and unlink ~/.pi/mypi/current
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,15 +16,24 @@ KEEP_DAYS=7
 say() { printf 'mypi: %s\n' "$*"; }
 die() { printf 'mypi: %s\n' "$*" >&2; exit 1; }
 
+# The installed release's config script, or this checkout's once its dependencies are installed.
+config_script() {
+	if [ -e "$CURRENT/scripts/apply-config.mjs" ]; then echo "$CURRENT/scripts/apply-config.mjs"
+	elif [ -d "$REPO/node_modules/proper-lockfile" ]; then echo "$REPO/scripts/apply-config.mjs"
+	else die "nothing installed yet and no node_modules in $REPO (run npm ci there first)"; fi
+}
+
 case "${1:-}" in
 	--uninstall)
-		[ -e "$CURRENT" ] || die "not installed ($CURRENT missing)"
-		node "$CURRENT/scripts/apply-config.mjs" --mypi "$CURRENT" --uninstall
-		rm -rf "$MYPI_HOME"
-		say "uninstalled; restart pi sessions to drop the plugins"
+		script="$(config_script)"
+		node "$script" --mypi "$CURRENT" --uninstall
+		rm -f "$CURRENT"
+		# Running Pi sessions still load from their release, so releases are left in place.
+		say "uninstalled; restart pi sessions to drop the plugins, then delete $MYPI_HOME"
 		exit 0 ;;
 	--dry-run)
-		node "$REPO/scripts/apply-config.mjs" --mypi "$CURRENT" --dry-run
+		script="$(config_script)"
+		node "$script" --mypi "$CURRENT" --dry-run
 		exit 0 ;;
 	"") ;;
 	*) die "unknown argument $1" ;;
@@ -46,23 +55,26 @@ release="$MYPI_HOME/releases/$(date -u +%Y%m%dT%H%M%SZ)-$sha"
 mkdir -p "$MYPI_HOME/releases"
 say "building $release"
 mkdir "$release"
-cleanup_failed() { rm -rf "$release"; }
-trap cleanup_failed ERR
+cleanup_failed() { rm -rf "$release"; exit 1; }
+trap cleanup_failed ERR INT TERM
 
 # Tracked and unignored files only: no node_modules, no local state.
-(cd "$REPO" && git ls-files -z --cached --others --exclude-standard) | (cd "$REPO" && xargs -0 tar -cf - --) | tar -xf - -C "$release"
+(cd "$REPO" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -) | tar -xf - -C "$release"
 (cd "$release" && npm ci --no-audit --no-fund --loglevel=error)
 (cd "$release" && npx --no-install patch-package --error-on-fail --error-on-warn)
 (cd "$release" && npm test --silent)
-trap - ERR
+trap - ERR INT TERM
 
+# The outgoing release's age now counts from when it stopped being current (see pruning below).
+[ -e "$CURRENT" ] && touch "$(readlink -f "$CURRENT")"
 ln -sfn "$release" "$MYPI_HOME/current.new"
 mv -T "$MYPI_HOME/current.new" "$CURRENT"
 say "current -> $release"
 
 node "$CURRENT/scripts/apply-config.mjs" --mypi "$CURRENT"
 
-# Keep the newest releases, and any release young enough that a running Pi may still load from it.
+# Keep the newest releases, and any release that stopped being current recently enough that a
+# running Pi may still load from it.
 active="$(readlink -f "$CURRENT")"
 ls -1d "$MYPI_HOME"/releases/*/ 2>/dev/null | sed 's:/$::' | sort -r | tail -n +$((KEEP_RELEASES + 1)) | while read -r old; do
 	[ "$old" = "$active" ] && continue
