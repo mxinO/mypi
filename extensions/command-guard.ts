@@ -46,36 +46,52 @@ export function hasForcedRm(script: string, depth = 0): boolean {
 	return parseCommands(script).some((argv) => isForcedRm(argv, depth));
 }
 
-function isForcedRm(argv: string[], depth: number): boolean {
-	if (depth > MAX_DEPTH) return true;
-	let start = 0;
-	for (;;) {
-		if (argv[start] === "function") start += 2; // `function name { ...; }`
-		else if (KEYWORDS.has(argv[start]) || ASSIGNMENT.test(argv[start] ?? "")) start++;
-		else break;
+interface Program { name?: string; args: string[]; layers: number; split?: string }
+
+/**
+ * The program a simple command runs, after shell keywords, assignments and wrappers with their
+ * options. `layers` counts the wrappers; `split` is a script given to `env -S`.
+ */
+function unwrap(argv: string[]): Program {
+	let words = argv;
+	for (let layers = 0; layers <= MAX_DEPTH; layers++) {
+		let start = 0;
+		for (;;) {
+			if (words[start] === "function") start += 2; // `function name { ...; }`
+			else if (KEYWORDS.has(words[start]) || ASSIGNMENT.test(words[start] ?? "")) start++;
+			else break;
+		}
+		const name = words[start]?.split("/").pop();
+		const args = words.slice(start + 1);
+		if (name !== undefined && name in WRAPPERS) {
+			words = args.slice(afterOptions(args, WRAPPERS[name]));
+		} else if (name === "timeout") {
+			words = args.slice(afterOptions(args, ["-s", "-k", "--signal", "--kill-after"]) + 1); // after the duration
+		} else if (name === "env") {
+			let i = 0;
+			for (; i < args.length && (args[i].startsWith("-") || ASSIGNMENT.test(args[i])); i++) {
+				if (args[i] === "--") { i++; break; }
+				if (args[i] === "-S" || args[i] === "--split-string") return { args: [], layers: layers + 1, split: args[i + 1] ?? "" };
+				if (args[i].startsWith("--split-string=")) return { args: [], layers: layers + 1, split: args[i].slice(15) };
+				if (args[i] === "-u" || args[i] === "-C" || args[i] === "--unset" || args[i] === "--chdir") i++;
+			}
+			words = args.slice(i);
+		} else {
+			return { name, args, layers };
+		}
 	}
-	const name = argv[start]?.split("/").pop();
-	const args = argv.slice(start + 1);
-	if (name === undefined) return false;
+	return { args: [], layers: MAX_DEPTH + 1 };
+}
+
+function isForcedRm(argv: string[], depth: number): boolean {
+	const { name, args, layers, split } = unwrap(argv);
+	depth += layers;
+	if (depth > MAX_DEPTH) return true;
+	if (split !== undefined) return hasForcedRm(split, depth);
 	if (name === "rm") {
 		const end = args.indexOf("--");
 		return (end < 0 ? args : args.slice(0, end)).some((arg) =>
 			arg.startsWith("--") ? arg.length > 2 && "--force".startsWith(arg) : /^-.*f/.test(arg));
-	}
-	if (name in WRAPPERS) return isForcedRm(args.slice(afterOptions(args, WRAPPERS[name])), depth + 1);
-	if (name === "env") {
-		let i = 0;
-		for (; i < args.length && (args[i].startsWith("-") || ASSIGNMENT.test(args[i])); i++) {
-			if (args[i] === "--") { i++; break; }
-			if (args[i] === "-S" || args[i] === "--split-string") return hasForcedRm(args[i + 1] ?? "", depth + 1);
-			if (args[i].startsWith("--split-string=")) return hasForcedRm(args[i].slice(15), depth + 1);
-			if (args[i] === "-u" || args[i] === "-C" || args[i] === "--unset" || args[i] === "--chdir") i++;
-		}
-		return isForcedRm(args.slice(i), depth + 1);
-	}
-	if (name === "timeout") {
-		const i = afterOptions(args, ["-s", "-k", "--signal", "--kill-after"]);
-		return isForcedRm(args.slice(i + 1), depth + 1); // after the duration
 	}
 	if (name === "find") {
 		return args.some((arg, i) => {
@@ -89,13 +105,24 @@ function isForcedRm(argv: string[], depth: number): boolean {
 		const action = args[0] === "--" ? args[1] : args[0];
 		return action !== undefined && !action.startsWith("-") && hasForcedRm(action, depth + 1);
 	}
-	if (SHELLS.has(name)) {
-		const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
+	if (name !== undefined && SHELLS.has(name)) {
+		const flag = args.findIndex(isCommandFlag);
 		if (flag < 0) return false;
 		const script = args[flag + 1] === "--" ? args[flag + 2] : args[flag + 1];
 		return script !== undefined && hasForcedRm(script, depth + 1);
 	}
 	return false;
+}
+
+const isCommandFlag = (arg: string) => /^-[a-z]*c[a-z]*$/.test(arg);
+
+/** True when a command is a shell that reads its script from stdin: `-s`, or no `-c` and no script file. */
+function readsScriptFromStdin(argv: string[]): boolean {
+	const { name, args } = unwrap(argv);
+	if (name === undefined || !SHELLS.has(name) || args.some(isCommandFlag)) return false;
+	const operand = args.findIndex((arg) => !arg.startsWith("-") || arg === "--");
+	const options = operand < 0 ? args : args.slice(0, operand);
+	return options.some((arg) => /^-[a-z]*s[a-z]*$/.test(arg)) || args.every((arg) => arg.startsWith("-"));
 }
 
 /** Index of the first argument after a wrapper's options; `withValue` options take the next word. */
@@ -195,8 +222,8 @@ export function parseCommands(script: string): string[][] {
 			}
 			while (script[i + 1] === ">" || script[i + 1] === "<" || script[i + 1] === "&" || script[i + 1] === "|") i++;
 			skipNextWord = true;
-		} else if (c === "(" && script[i + 1] === "(" && word === null) { // arithmetic (( ... ))
-			i = closingParen(script, i + 1);
+		} else if (c === "(" && script[i + 1] === "(" && word === null && script[closingParen(script, i + 2) + 1] === ")") {
+			i = closingParen(script, i + 2) + 1; // arithmetic (( ... )); `((cmd) )` is nested subshells
 		} else if (c === "\n") {
 			endCommand();
 			for (const doc of pending.splice(0)) {
@@ -210,8 +237,7 @@ export function parseCommands(script: string): string[][] {
 					lines.push(line);
 				}
 				const body = lines.join("\n");
-				const program = doc.owner.find((w) => !ASSIGNMENT.test(w))?.split("/").pop();
-				if (program && SHELLS.has(program) && !doc.owner.some((w) => /^-[a-z]*c[a-z]*$/.test(w))) substitute(body);
+				if (readsScriptFromStdin(doc.owner)) substitute(body);
 				else if (!doc.quoted) substitutionsIn(body, substitute);
 			}
 		} else if (";&|()".includes(c)) {

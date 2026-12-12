@@ -80,6 +80,14 @@ test("forced rm the first review found unblocked is blocked", () => {
 		"timeout -s KILL 5 rm -rf x",
 		"nice -n 5 rm -rf x",
 		"doas rm -rf x",
+		"((cd a && rm -rf b) )",
+		"((cd a; rm -rf b); ls)",
+		"sudo bash <<'EOF'\nrm -rf /tmp/a\nEOF",
+		"time bash <<'EOF'\nrm -rf /tmp/a\nEOF",
+		"env X=1 bash <<'EOF'\nrm -rf /tmp/a\nEOF",
+		"nohup bash <<'EOF' &\nrm -rf /tmp/a\nEOF",
+		"if bash <<'EOF'\nrm -rf a\nEOF\nthen :; fi",
+		"bash -s -- arg <<'EOF'\nrm -rf a\nEOF",
 	]) assert.equal(hasForcedRm(script), true, JSON.stringify(script));
 });
 
@@ -100,6 +108,10 @@ test("text that only mentions rm -rf is allowed", () => {
 		"ls | xargs rm",
 		"command -v rm",
 		"# rm -rf x\necho ok",
+		"bash ./setup.sh <<'EOF'\nrm -f stale.log\nEOF",
+		"bash -c 'cat' <<'EOF'\nrm -rf x\nEOF",
+		"((count > 5)) && echo many",
+		"for ((i = 0; i < 3; i++)); do echo $i; done",
 	]) assert.equal(hasForcedRm(script), false, JSON.stringify(script));
 });
 
