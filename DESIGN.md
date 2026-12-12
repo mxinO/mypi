@@ -39,7 +39,9 @@ second copy of Pi into `node_modules`. `allow-git=root` permits the one git depe
 1. **Configuration** the plugin already supports (its own config file, Pi settings keys). Upstream
    updates cannot conflict with it; at worst a key is renamed, which the contract test catches.
 2. **Resource selection** in the `pi` manifest: keep some extension files, prompts or skills and
-   drop the rest. Also conflict-free.
+   drop the rest. Also conflict-free. For a tool a plugin registers with no switch to turn it
+   off, `extensions/tool-filter.ts` (listed last) hides it from every request; the contract test
+   names each hidden tool, so a rename upstream fails it.
 3. **A patch**, only when 1 and 2 cannot do it. Patches live in `patches/` as
    [patch-package](https://github.com/ds300/patch-package) files keyed by package and version, and
    are applied by an explicit `install.sh` step that fails on any patch that no longer applies. Each patch is small, does one thing, and starts with a comment
@@ -49,13 +51,33 @@ second copy of Pi into `node_modules`. `allow-git=root` permits the one git depe
 A failed patch is redone against the new version with patch-package's normal workflow (edit in
 `node_modules`, `npx patch-package <pkg>`).
 
+## Context budget
+
+Every tool declaration and prompt guideline is sent on every request, so each plugin is held to
+what Claude Code and Codex give their models for the same job. Anything beyond that is switched
+off or rewritten through configuration; what has no switch is accepted rather than patched.
+
+Measured on the first request of a session (characters / 4):
+
+| | System prompt | Tools | Total |
+|---|---|---|---|
+| Pi alone | ~600 | ~700 | ~1.3k |
+| mypi, plugins as shipped | ~2.1k | ~5.0k | ~7.1k |
+| mypi | ~1.6k | ~4.3k | ~5.9k |
+
+Trimmed against Claude Code and Codex: `source_check` (neither has it), the subagent supervisor
+channel and its two tools (Claude Code's subagent tool has none), `bg_wait` (subagents run in the
+foreground; background tasks notify), and rpiv-todo's nine guideline bullets (replaced by two,
+close to Codex's plan tool). Left as shipped: rpiv-todo's schema (~850) and pi-background-tasks'
+guidance (~1k), which have no switch.
+
 ## What is in v1
 
 | Gap | Plugin (pinned) | Narrowing |
 |---|---|---|
-| Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
-| Subagents | `pi-subagents@0.90.0` (MIT) | Manifest: extension only, no prompts or skills. Config: all 16 `disabledFeatures`, `missions.enabled` and `scheduledRuns.enabled` false, slash commands off, `toolActivation: eager`. Settings: every builtin agent disabled except `delegate` (a general child close to the parent). |
-| Todo list | `@juicesharp/rpiv-todo@2.16.0` (MIT) | None expected. |
+| Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search; `source_check` and its slash commands off. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
+| Subagents | `pi-subagents@0.90.0` (MIT) | Manifest: extension only, no prompts or skills. Config: all 16 `disabledFeatures`, `missions.enabled` and `scheduledRuns.enabled` false, `intercomBridge.mode: off`, slash commands off, `toolActivation: eager`; `contact_supervisor`, `subagent_supervisor` and `bg_wait` hidden. Settings: every builtin agent disabled except `delegate` (a general child close to the parent). |
+| Todo list | `@juicesharp/rpiv-todo@2.16.0` (MIT) | Config: two guideline bullets instead of nine. |
 | Background shell tasks | `pi-background-tasks@2.6.10` (ISC) | Manifest: `background-tasks.js` only; its `anthropic-attribution.js` replaces Pi's `anthropic` provider and is not loaded. Environment: `PI_BG_FEATURES=process` (no delegate, Fusion, attested runs or attribution), no shell telemetry wrapping, no update check. It writes task output under `.pi/tasks/` in the project. Declares Pi 0.81–0.84 only; works on 1.9.1 (live test). |
 | Google Docs, Sheets, Slides | `pi-google-workspace` (ours, git dependency) | Its extension via the manifest; its MCP server via the managed `mcp.json` entry. Replaces the current separate install. |
 
@@ -75,6 +97,7 @@ never owns a whole file. It owns **leaf keys**:
 | `extensions/subagent/config.json` | `config/subagent.json` | every leaf in the template |
 | `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir) | `config/web-search.json` | every leaf in the template |
 | `mcp.json` | `config/mcp.json` | `mcpServers.google.command` / `args` / `description`; `exposure` only if absent |
+| `~/.config/rpiv-todo/config.json` (or `$XDG_CONFIG_HOME/rpiv-todo/`) | `config/rpiv-todo.json` | `guidance.*` |
 
 A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-config.mjs`:
 

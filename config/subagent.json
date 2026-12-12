@@ -25,5 +25,8 @@
   },
   "scheduledRuns": {
     "enabled": false
+  },
+  "intercomBridge": {
+    "mode": "off"
   }
 }

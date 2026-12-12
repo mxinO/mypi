@@ -6,20 +6,18 @@ import { makeAgentDir, probe } from "./helpers/probe.mjs";
 
 const ACTIVE_TOOLS = [
 	"bash", "edit", "read", "write",
-	// pi-web-access
-	"fetch_content", "get_search_content", "source_check", "web_search",
-	// pi-subagents
-	"contact_supervisor", "subagent", "subagent_supervisor",
+	// pi-web-access (source_check off in its config)
+	"fetch_content", "get_search_content", "web_search",
+	// pi-subagents (supervisor tools and bg_wait hidden by extensions/tool-filter.ts)
+	"subagent",
 	// @juicesharp/rpiv-todo
 	"todo",
-	// pi-background-tasks (PI_BG_FEATURES=process); bg_wait is shared with pi-subagents
-	"bg_kill", "bg_logs", "bg_run", "bg_status", "bg_wait",
+	// pi-background-tasks (PI_BG_FEATURES=process)
+	"bg_kill", "bg_logs", "bg_run", "bg_status",
 ];
-const INACTIVE_TOOLS = ["find", "grep", "ls", "powershell", "subagent_launch", "web_enable"];
+const INACTIVE_TOOLS = ["bg_wait", "contact_supervisor", "find", "grep", "ls", "powershell", "subagent_launch", "subagent_supervisor", "web_enable"];
 const COMMANDS = [
 	"bg", "bg-clear", "bg-tasks", "bg-update", "jobs", "kill", "logs", "tasks", // pi-background-tasks
-	"curator", "search", "websearch", // pi-web-access
-	"google-account", // pi-google-workspace
 	"todos", // rpiv-todo
 ];
 

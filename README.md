@@ -1,15 +1,16 @@
 # mypi
 
 A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
-configuration, resource selection and (only when unavoidable) small patches. Design and rules:
-[DESIGN.md](DESIGN.md).
+configuration, resource selection and (only when unavoidable) small patches. Each plugin is held to the
+context Claude Code and Codex spend on the same job: a session's first request is ~5.9k tokens,
+against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
 |---|---|---|
-| Web search and fetch, through an inference hub | `pi-web-access` | `web_search`, `fetch_content`, `get_search_content`, `source_check` |
-| Subagents (one general `delegate` agent) | `pi-subagents` | `subagent`, `subagent_supervisor`, `contact_supervisor` |
+| Web search and fetch, through an inference hub | `pi-web-access` | `web_search`, `fetch_content`, `get_search_content` |
+| Subagents (one general `delegate` agent) | `pi-subagents` | `subagent` |
 | Todo list | `@juicesharp/rpiv-todo` | `todo` |
-| Background shell processes | `pi-background-tasks` | `bg_run`, `bg_status`, `bg_logs`, `bg_wait`, `bg_kill` |
+| Background shell processes | `pi-background-tasks` | `bg_run`, `bg_status`, `bg_logs`, `bg_kill` |
 | Google Docs, Sheets, Slides | `pi-google-workspace` | MCP server `google` (deferred) |
 
 ## Install or update
@@ -40,6 +41,7 @@ backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
 - `extensions/subagent/config.json`: pi-subagents feature switches.
 - `web-search.json`: search through the hub's OpenAI Responses `web_search`.
 - `mcp.json`: the `google` server's command, arguments and description (`exposure` only if unset).
+- `~/.config/rpiv-todo/config.json`: shorter todo guidance for the model.
 
 Managed values are re-applied on every install: change them in `config/` and reinstall.
 

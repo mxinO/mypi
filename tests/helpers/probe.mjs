@@ -15,7 +15,7 @@ export function makeAgentDir({ live = false } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "mypi-test-"));
 	const agentDir = join(root, "agent");
 	mkdirSync(agentDir);
-	const env = { PI_CODING_AGENT_DIR: agentDir };
+	const env = { PI_CODING_AGENT_DIR: agentDir, XDG_CONFIG_HOME: join(root, "xdg") };
 	applyConfig({ mypiPath: REPO_DIR, env });
 	if (live) {
 		const userAgentDir = join(homedir(), ".pi", "agent");
