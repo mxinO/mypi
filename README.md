@@ -1,0 +1,70 @@
+# mypi
+
+A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
+configuration, resource selection and (only when unavoidable) small patches. Design and rules:
+[DESIGN.md](DESIGN.md).
+
+| Adds | From | Tools the model sees |
+|---|---|---|
+| Web search and fetch, through an inference hub | `pi-web-access` | `web_search`, `fetch_content`, `get_search_content`, `source_check` |
+| Subagents (one general `delegate` agent) | `pi-subagents` | `subagent`, `subagent_supervisor`, `contact_supervisor` |
+| Todo list | `@juicesharp/rpiv-todo` | `todo` |
+| Background shell processes | `pi-background-tasks` | `bg_run`, `bg_status`, `bg_logs`, `bg_wait`, `bg_kill` |
+| Google Docs, Sheets, Slides | `pi-google-workspace` | MCP server `google` (deferred) |
+
+## Install or update
+
+```sh
+git clone git@github.com:mxinO/mypi.git && mypi/install.sh
+```
+
+Needs Node >= 22.19, npm >= 12, `pi` on `PATH`, SSH access to GitHub (for `pi-google-workspace`),
+and a `hub` API key in Pi (`~/.pi/agent/auth.json`) for web search.
+
+`install.sh` builds a new release under `~/.pi/mypi/releases/`, runs the offline tests in it, then
+points `~/.pi/mypi/current` at it and applies the configuration. Running Pi sessions keep the
+release they loaded; new sessions get the new one. To update: `git pull && ./install.sh`.
+
+- `./install.sh --dry-run` lists the configuration changes without making them.
+- `./install.sh --uninstall` restores every configuration value mypi changed and removes
+  `~/.pi/mypi`.
+
+## What it changes in `~/.pi/agent`
+
+Only the keys in `config/`, never whole files; everything else in those files is yours. Values a
+key had before are recorded in `~/.pi/agent/.mypi/state.json` (for `--uninstall`), and each run
+backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
+
+- `settings.json`: the `mypi` package entry (replacing a standalone `pi-google-workspace` entry)
+  and `subagents.agentOverrides` disabling every builtin agent except `delegate`.
+- `extensions/subagent/config.json`: pi-subagents feature switches.
+- `web-search.json`: search through the hub's OpenAI Responses `web_search`.
+- `mcp.json`: the `google` server's command, arguments and description (`exposure` only if unset).
+
+Managed values are re-applied on every install: change them in `config/` and reinstall.
+
+Environment-only switches (pi-background-tasks) are defaulted by `extensions/env-defaults.ts`; a
+value you export yourself wins.
+
+## Upgrading a plugin
+
+```sh
+npm run upgrade -- pi-web-access@0.49.0   # exact version; re-applies patches and runs the tests
+```
+
+The contract test (`tests/contract.test.mjs`) lists the exact tools and commands a session gets.
+When an upstream adds one, decide whether to keep it (add it to the list) or configure it away.
+Then commit and run `./install.sh`.
+
+## Tests
+
+```sh
+npm test            # manifest, configuration, and an offline Pi session (contract)
+npm run test:live   # one real web search, todo, background task and subagent (uses your model)
+```
+
+## Notes
+
+- `pi-background-tasks` writes task output to `.pi/tasks/` in the project directory.
+- Patches, if any, live in `patches/` (patch-package), each linking the upstream change that
+  would make it unnecessary.
