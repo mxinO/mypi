@@ -13,6 +13,7 @@
 //
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
+import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { ChildRecord, Note } from "./agent-core.ts";
@@ -27,11 +28,17 @@ const SHELL_KIND = "mypi-shell";
 // still re-sent but no longer starts a run by itself.
 const MAX_WAKES = 3;
 
+/** The kept-worktree line for a subagent whose worktree still exists, so a stop or restart names it. */
+const keptLine = (record: ChildRecord | ShellRecord | undefined) => {
+	const tree = record && "worktree" in record ? record.worktree : undefined;
+	return tree && existsSync(tree.path) ? `[${notes.kept(tree.path, tree.branch)}]` : "";
+};
+
 export const STOP_DESCRIPTION =
 	"Stop a background command or subagent and wait until it has stopped; return its final status. Actions already taken are not undone. A stop sends no message; if the task ended first, its message still arrives. A stopped subagent's conversation is kept, so agent_send can continue it.";
 
 export const LIST_DESCRIPTION =
-	"List this session's background commands and subagents: id, label, status, latest activity, and output or session file (read the end of it to check a running command or a stuck or failed task, or for the rest of a cut report).";
+	"List this session's background commands and subagents: id, label, status, latest activity, and output or session file (read the end of it to inspect a stuck or failed task, to confirm a server is up, or for the rest of a cut report).";
 
 const IdParams = Type.Object({ id: Type.String({ description: "The background command's or subagent's id." }) });
 
@@ -124,7 +131,8 @@ export default function (pi: ExtensionAPI) {
 			const these = stopped.filter((record) => record.id.startsWith(prefix));
 			if (!these.length) continue;
 			const ids = these.map((record) => record.id);
-			later(`restart:${ids.join(",")}:${Date.now()}`, restart(these.map((record) => name(record.id, record.label))), ids);
+			const text = [restart(these.map((record) => name(record.id, record.label))), ...these.map(keptLine)].filter(Boolean).join("\n\n");
+			later(`restart:${ids.join(",")}:${Date.now()}`, text, ids);
 		}
 		for (const record of toReport) {
 			if (record.undelivered) later(`undelivered:${record.id}:${"runs" in record ? record.runs : ""}`, record.undelivered, [record.id]);
@@ -251,7 +259,10 @@ export default function (pi: ExtensionAPI) {
 			signal?.addEventListener("abort", unconfirmed, { once: true });
 			const status = await settled;
 			signal?.removeEventListener("abort", unconfirmed);
-			if (status === "stopped") return result(`${params.id} stopped. It may have changed files; agent_send can continue it.`);
+			if (status === "stopped") {
+				const kept = keptLine(agents.get(params.id));
+				return result(`${params.id} stopped. It may have changed files; agent_send can continue it.${kept ? `\n\n${kept}` : ""}`);
+			}
 			return result(`${params.id} had already ${status === "done" ? "finished; its report" : "failed; the failure"} arrives as a message.`);
 		},
 	});

@@ -327,7 +327,7 @@ test("a message sent while the run is ending continues the child after its repor
 
 test("an unknown id is an error naming task_list", () => {
 	const h = harness();
-	assert.throws(() => h.agents.send("a9", "x", false), /No subagent a9\. task_list/);
+	assert.throws(() => h.agents.send("a9", "x", false), /No task a9\. task_list/);
 });
 
 test("a stop that arrives after the final answer, before the run notices, still reports done", async () => {

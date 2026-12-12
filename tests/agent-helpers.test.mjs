@@ -110,7 +110,7 @@ test("dedupe keeps the latest copy of each notification and leaves other message
 test("long reports are cut with a pointer to the rest", () => {
 	assert.equal(cut("short", "/f.jsonl"), "short");
 	const long = "x".repeat(REPORT_LIMIT + 5);
-	assert.match(cut(long, "/f.jsonl"), /x\n\n\[Report cut at 20000 characters; the full transcript is \/f\.jsonl\.\]$/);
+	assert.match(cut(long, "/f.jsonl"), /x\n\n\[Report cut at 20000 characters; the rest is in session file \/f\.jsonl\.\]$/);
 	assert.match(cut(long, undefined), /ask it with agent_send for the rest\.\]$/);
 	assert.equal(cut(long, "/f").indexOf("\n\n[Report cut"), REPORT_LIMIT);
 });

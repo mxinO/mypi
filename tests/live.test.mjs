@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { RULE } from "../extensions/command-guard.ts";
@@ -218,10 +219,45 @@ test("a background command's end starts a turn, and its output file holds the ou
 	const [id, file] = startedId(call) ?? [];
 	assert.ok(id, textOf(call.result));
 	const { texts, reply } = await reports(pi, start);
-	assert.match(texts[0], new RegExp(`^\\[Background command ${id} \\(sleep 5; echo ${marker}\\) exited with code 0\\. Its output is in ${file};`));
-	assert.match(texts[0], new RegExp(`\n\n${marker}$`), "the notification ends with the output");
+	assert.equal(texts[0], `[Background command ${id} (sleep 5; echo ${marker}) exited with code 0. Its output is in ${file}; read it if you need anything it printed.]`, "a success names only the file");
+	assert.ok(file.startsWith(join(tmpdir(), `mypi-${userInfo().uid}`)), file);
 	assert.equal(readFileSync(file, "utf8"), `${marker}\n`);
-	assert.match(reply, new RegExp(marker), "the model relayed it in the run the notification started");
+	assert.match(reply, new RegExp(marker), "the model read the file in the run the notification started");
+});
+
+test("a background command's failure reports its last lines", { skip: !live }, async () => {
+	const marker = `PLOVER-${Date.now() % 100000}`;
+	const start = pi.events.length;
+	const first = await pi.prompt(
+		`Run the bash command \`sleep 3; echo ${marker}; exit 3\` in the background (run_in_background), then end your turn. When its result arrives, reply with its exit code and the line it printed.`,
+		TURN_MS,
+	);
+	const [call] = backgroundCalls(first);
+	assert.ok(call, "bash was called with run_in_background");
+	const { texts, reply } = await reports(pi, start);
+	assert.match(texts[0], /failed with exit code 3\. Its output is in \S+; the last lines follow\./);
+	assert.match(texts[0], new RegExp(`\n\n${marker}$`), "the notification ends with the output");
+	assert.match(reply, new RegExp(marker));
+	assert.match(reply, /3/);
+});
+
+// The prompt does not say to end the turn: the bash description alone must keep the model from
+// waiting by polling, and from answering before the end message arrives.
+test("the model waits for a background command's message instead of polling", { skip: !live }, async () => {
+	const marker = `KESTREL-${Date.now() % 100000}`;
+	const start = pi.events.length;
+	const first = await pi.prompt(`Run the bash command \`sleep 20; echo ${marker}\` in the background (run_in_background) and tell me what it prints.`, TURN_MS);
+	const [call] = backgroundCalls(first);
+	assert.ok(call, "bash was called with run_in_background");
+	const [, file] = startedId(call) ?? [];
+	const waiting = toolCalls(first).filter((each) => !(each.name === "bash" && each.args.run_in_background === true));
+	const polled = waiting.filter(
+		(each) => each.name === "task_list" || (each.name === "bash" && /\bsleep\b|\b(tail|cat)\b/.test(each.args.command ?? "")) || (each.name === "read" && each.args.path === file),
+	);
+	assert.deepEqual(polled.map((each) => `${each.name} ${JSON.stringify(each.args)}`), [], "the starting turn did not poll or sleep");
+	assert.doesNotMatch(replyOf(first), new RegExp(marker), "no result before the message");
+	const { reply } = await reports(pi, start);
+	assert.match(reply, new RegExp(marker), "the model read the output after the message");
 });
 
 test("forced rm is blocked in a background command", { skip: !live }, async () => {
@@ -258,16 +294,16 @@ test("Esc while a command's notification is queued does not lose it or start a r
 		type: "prompt",
 		message: "Start the bash command `sleep 6; echo OSPREY` in the background (run_in_background). Right after starting it, run the bash command `sleep 120` yourself in the foreground.",
 	});
-	const file = await until(() => {
+	const [id, file] = await until(() => {
 		const call = backgroundCalls(pi.events.slice(start))[0];
-		return call && startedId(call)?.[1];
+		return call && startedId(call);
 	}, "the background start");
 	// The command ends while the model is still in its own sleep: its notification waits in the queue.
 	await until(() => existsSync(file) && readFileSync(file, "utf8").includes("OSPREY"), "the command's output");
 	await sleep(2000);
 	await pi.request({ type: "clear_queue" });
 	await pi.request({ type: "abort" }, 60_000);
-	await until(() => notesIn(pi.events.slice(start)).find((each) => /OSPREY/.test(noteText(each))), "the re-sent notification", 30_000);
+	await until(() => notesIn(pi.events.slice(start)).find((each) => noteText(each).startsWith(`[Background command ${id} `)), "the re-sent notification", 30_000);
 	const after = pi.events.length;
 	await sleep(5000);
 	assert.equal(pi.events.slice(after).some((event) => event.type === "agent_start"), false, "the notification did not start a run after Esc");
@@ -324,7 +360,7 @@ test("a foreground command that runs long moves to the background", { skip: !liv
 		assert.ok(!call.args.run_in_background, "in the foreground");
 		assert.match(textOf(call.result), /^\[Still running after 10 minutes, so it was moved to the background as b\d+;/);
 		const { texts, reply } = await reports(target, start);
-		assert.match(texts[0], /exited with code 0\. .*\n\nLOON$/s);
+		assert.match(texts[0], /exited with code 0\. Its output is in \S+; read it if you need anything it printed\.\]$/);
 		assert.match(reply, /LOON/);
 	} finally {
 		await target.close();

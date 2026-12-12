@@ -6,7 +6,7 @@
 //
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import type { BashOperations, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -35,13 +35,22 @@ class Moved extends Error {
 	}
 }
 
-/** Where a session's command output goes: beside its session file, or in a temporary directory. */
+/**
+ * Where a session's command output goes: a private directory under the system temporary directory.
+ * The output is for this run, so it is left to the system's temporary-file cleanup. The shared
+ * parent must be our own directory (not a symlink) and is kept readable by us alone, or output could leak.
+ */
 function outputDir(ctx: ExtensionContext): string {
-	const sessions = ctx.sessionManager;
-	const dir = sessions.getSessionFile()
-		? join(sessions.getSessionDir(), `${sessions.getSessionId()}.tasks`)
-		: join(tmpdir(), `mypi-${userInfo().uid}`, sessions.getSessionId());
-	mkdirSync(dir, { recursive: true });
+	const base = join(tmpdir(), `mypi-${userInfo().uid}`);
+	mkdirSync(base, { recursive: true, mode: 0o700 });
+	const info = lstatSync(base);
+	if (!info.isDirectory() || info.uid !== userInfo().uid) {
+		throw new Error(`${base} is not a directory of this user, so background output cannot go there. Do not change or remove it; tell the user.`);
+	}
+	// Ours, but made with a looser mode (as earlier versions did): only we can replace it, so tighten it.
+	if (info.mode & 0o077) chmodSync(base, 0o700);
+	const dir = join(base, ctx.sessionManager.getSessionId());
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	return dir;
 }
 
@@ -144,7 +153,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 								report(id, run);
 								reject(new Moved(id, file, tailOf(shells.tail(id))));
 							} catch {
-								// The session is closing: the command stays in the foreground.
+								// The session is closing, or the output directory is unusable: the command stays in the foreground.
 							}
 						}, moveAfterMs);
 						run.then(
@@ -174,7 +183,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					if (started) return text(`Started background command ${started.id}; its output is written to ${started.file}, and a message reports when it ends.`);
 					if (!(error instanceof Moved)) throw error;
 					return text(
-						`[Still running after ${MOVE_MINUTES} minutes, so it was moved to the background as ${error.id}; a message reports when it ends. Its output is written to ${error.file}; the output so far follows.]\n\n${error.tail || "(no output)"}`,
+						`[Still running after ${MOVE_MINUTES} minutes, so it was moved to the background as ${error.id}; a message reports when it ends. Its output is written to ${error.file}; the last lines so far follow.]\n\n${error.tail || "(no output)"}`,
 					);
 				}
 			},

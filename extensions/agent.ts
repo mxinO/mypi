@@ -52,9 +52,9 @@ export const SEND_DESCRIPTION =
 const NOTE_START =
 	"You are a subagent: another agent, not the user, gave you this task, and your final answer goes back to it; it may send you more messages while you work. Where your rules require that the user asked (for example, before deleting or discarding work), act only if the task or a later message says the user asked; otherwise skip that step and report it.";
 const NOTE_SHARED =
-	"Other agents may share this working tree: unless the task says to, do not stash, check out, reset or commit, and never revert, discard or overwrite changes you did not make.";
+	"Other agents may share this working tree: do not stash, check out, reset or commit, and never revert, discard or overwrite changes you did not make.";
 const NOTE_END =
-	"You cannot ask questions: decide minor points yourself and state them; if the way forward is destructive, irreversible or unclear, stop and report. Your final answer ends your run, and nothing reaches you after it: run commands in the foreground and wait for what you need before you answer. End with a self-contained report: what you did, what you found, which files you changed, and anything left undone or uncertain.";
+	"You cannot ask questions: decide minor points yourself and state them; if the way forward is destructive, irreversible or unclear, stop and report. Your final answer ends your run: run commands in the foreground and wait for what you need before you answer. End with a self-contained report: what you did, what you found, which files you changed, and anything left undone or uncertain.";
 const NOTE_FORK = "The conversation before your task is the other agent's, kept for context: do only your task.";
 
 /** The note appended to a child's system prompt guidelines. */
@@ -85,7 +85,7 @@ export function agentParams(models: SubagentModel[]) {
 		isolation: Type.Optional(
 			StringEnum(["worktree"] as const, {
 				description:
-					"Work in a new git worktree on its own branch, created from HEAD: your uncommitted changes are not in it, and its edits do not touch your working tree. Give paths relative to the repository. After each run it is removed if nothing changed; otherwise the notification names its path and branch.",
+					"Work in a new git worktree on its own branch, created from HEAD: your uncommitted changes are not in it, and its edits do not touch your working tree. Give paths relative to the repository. After each run it is removed if nothing changed; otherwise its report names its path and branch.",
 			}),
 		),
 		...(models.length

@@ -76,7 +76,7 @@ npm run test:live   # real web search, todo, guard, background commands and suba
 
 ## Notes
 
-- Background command output goes next to the session file (`<session>.tasks/b1.log`), or under the
-  system temporary directory for a session without a file.
+- Background command output goes to `$TMPDIR/mypi-<uid>/<session id>/b1.log`, left to the system's
+  temporary-file cleanup.
 - Patches, if any, live in `patches/` (patch-package), each linking the upstream change that
   would make it unnecessary.

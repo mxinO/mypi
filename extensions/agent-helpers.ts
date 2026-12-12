@@ -97,7 +97,7 @@ export const REPORT_LIMIT = 20_000;
 /** The report, cut to REPORT_LIMIT characters with a pointer to the rest. */
 export function cut(report: string, file: string | undefined): string {
 	if (report.length <= REPORT_LIMIT) return report;
-	const rest = file ? `the full transcript is ${file}` : "ask it with agent_send for the rest";
+	const rest = file ? `the rest is in session file ${file}` : "ask it with agent_send for the rest";
 	return `${report.slice(0, REPORT_LIMIT)}\n\n[Report cut at ${REPORT_LIMIT} characters; ${rest}.]`;
 }
 

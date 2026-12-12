@@ -2,7 +2,7 @@
 // supplies the Pi side (the `bash` override that runs the commands) and tasks.ts the delivery.
 //
 // A command's output goes to a file as it arrives (cleaned of terminal escapes, capped), with a short
-// tail kept in memory for its notification. Every command ends in `exit`, which sets its final status
+// tail kept in memory for a failure's notification (a success reports only its file). Every command ends in `exit`, which sets its final status
 // once and sends at most one notification.
 import { createWriteStream, type WriteStream } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
@@ -40,12 +40,14 @@ export const MOVE_MINUTES = 10;
 
 // The text added to Pi's bash description. Reviewed by four models from different families; change it
 // with the same care.
-export const BASH_NOTE = ` Set run_in_background to start a command and return at once: for a server or watcher, or a long command whose result your next step does not need. Do not add & or nohup. Its output goes to a file, and a message reports when it ends. Meanwhile do other work or end your turn; do not sleep or poll just to wait for it, and do not report its result before the message arrives. A server never ends: read the end of its output file to see that it is up, and stop it with task_stop when it is no longer needed. A command without a timeout still running after ${MOVE_MINUTES} minutes is moved to the background the same way.`;
+export const BASH_NOTE = ` Set run_in_background to start a command and return at once: for a server or watcher, or a long command whose result your next step does not need. Do not add & or nohup. Its output goes to a file, and a message reports when it ends. Meanwhile do other work or end your turn; do not sleep or poll just to wait for it, and do not report its result before the message arrives. A server does not end by itself: read the end of its output file to see that it is up, and stop it with task_stop when it is no longer needed. A command without a timeout still running after ${MOVE_MINUTES} minutes is moved to the background the same way.`;
 
 export const OUTPUT_LIMIT = 20 * 1024 * 1024;
 const TAIL_KEEP = 8 * 1024;
-const TAIL_LINES = 20;
-const TAIL_CHARS = 2000;
+// A failure's report shows its last lines; each is cut, so a long line (minified code, base64) cannot
+// crowd out the rest or fill the context.
+const TAIL_LINES = 10;
+const LINE_CHARS = 160;
 /** Finished commands remembered (for task_list) beyond the running ones. */
 const KEEP = 100;
 
@@ -72,10 +74,14 @@ export function labelOf(command: string): string {
 	return line.length > 60 ? `${line.slice(0, 59)}…` : line;
 }
 
-/** The last lines of `text`: at most TAIL_LINES lines and TAIL_CHARS characters. */
+/** The last TAIL_LINES lines of `text`, each cut to LINE_CHARS characters. */
 export function tailOf(text: string): string {
-	const lines = text.replace(/\n+$/, "").split("\n").slice(-TAIL_LINES).join("\n");
-	return lines.length > TAIL_CHARS ? `…${lines.slice(-TAIL_CHARS)}` : lines;
+	const lines = text
+		.replace(/^[\uDC00-\uDFFF]/, "")
+		.replace(/\n+$/, "")
+		.split("\n")
+		.slice(-TAIL_LINES);
+	return lines.map((line) => (line.length > LINE_CHARS ? `${line.slice(0, LINE_CHARS - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : line)).join("\n");
 }
 
 /** One command's output file and in-memory tail. */
@@ -124,7 +130,9 @@ class Output {
 // Notification texts. Reviewed by four models from different families; change them with the same care.
 export const shellNotes = {
 	exited: (who: string, file: string, tail: string, code: number) =>
-		`[Background command ${who} ${code === 0 ? "exited with code 0" : `failed with exit code ${code}`}. ${tailText(file, tail)}`,
+		code === 0
+			? `[Background command ${who} exited with code 0. Its output is in ${file}; read it if you need anything it printed.]`
+			: `[Background command ${who} failed with exit code ${code}. ${tailText(file, tail)}`,
 	timedOut: (who: string, file: string, tail: string, seconds: number) =>
 		`[Background command ${who} was killed at its ${seconds}-second timeout. ${tailText(file, tail)}`,
 	stopped: (who: string, file: string) => `[Background command ${who} was stopped. Its output is in ${file}.]`,
@@ -241,7 +249,7 @@ export class Shells {
 		clearTimeout(timer);
 		const record = live.record;
 		const who = name(record.id, record.label);
-		const tail = tailOf(output.tail) + (output.error ? `\n(The output file could not be written: ${output.error}.)` : "");
+		const tail = tailOf(output.tail);
 		let text: string | undefined;
 		if ("aborted" in exit) {
 			record.status = "stopped";
@@ -259,6 +267,7 @@ export class Shells {
 			record.status = "failed";
 			text = shellNotes.failed(who, exit.error);
 		}
+		if (text && output.error) text += `\n\n(Writing the output file failed, so it may be missing or incomplete: ${output.error}.)`;
 		if (text && this.closed) {
 			record.undelivered = text;
 			text = undefined;

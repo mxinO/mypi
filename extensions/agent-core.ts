@@ -296,7 +296,7 @@ export class Agents {
 	private must(id: string): Live {
 		if (this.closed) throw new Error("This session is closing; subagents can no longer be started or messaged.");
 		const live = this.live.get(id);
-		if (!live) throw new Error(`No subagent ${id}. task_list shows this session's subagents and background commands.`);
+		if (!live) throw new Error(`No task ${id}. task_list shows this session's background commands and subagents.`);
 		return live;
 	}
 

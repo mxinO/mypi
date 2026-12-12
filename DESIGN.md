@@ -208,7 +208,7 @@ and `/tasks`.
 |---|---|---|---|
 | Start | `Bash` `run_in_background` | `exec_command` yields a session id | `bash` `run_in_background` |
 | Foreground runs long | moved to the background | yields after `yield_time_ms` | moved to the background after 10 minutes (no `timeout` given) |
-| Result | a notification starts a turn | poll `write_stdin` | a notification starts a turn (confirmed delivery), with the last lines |
+| Result | a notification starts a turn | poll `write_stdin` | a notification starts a turn (confirmed delivery); a failure's includes its last lines |
 | Output | an output file | `write_stdin` | an output file, read with `read` |
 | Stop, list | `TaskStop`, `/tasks` | TUI | `task_stop`, `task_list`, `/tasks` |
 | stdin | no | yes (PTY) | no |
@@ -220,12 +220,15 @@ and `/tasks`.
   without `timeout` still running after 10 minutes is registered as a background command (its
   output so far, up to 1 MB, is written first), detached from Esc, and returned early.
 - **Every end is reported once** (`extensions/shell-core.ts`, Pi-free and unit-tested): exit code,
-  timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message with
-  the output file and its last 20 lines (≤2k characters), marked as data from the command. A stop
-  by `task_stop` is confirmed by its result only.
-- **Output** is written as it arrives to `<session dir>/<session id>.tasks/b<N>.log` (or the system
-  temporary directory for a session without a file), cleaned of terminal escapes, a carriage return
-  ending a line, capped at 20 MB; the file is closed before the notification, so it is complete.
+  timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message
+  naming the output file. A success says only that (the model reads the file if it needs more); a
+  failure or timeout adds the last 10 lines, each cut to 160 characters so a long line cannot fill
+  the context, marked as data from the command. A stop by `task_stop` is confirmed by its result
+  only.
+- **Output** is written as it arrives to `$TMPDIR/mypi-<uid>/<session id>/b<N>.log` (the parent
+  must be a private directory of this user, or nothing starts): it serves this run, so it is left to
+  the system's temporary-file cleanup, like Claude Code's. It is cleaned of terminal escapes, a
+  carriage return ending a line, capped at 20 MB; the file is closed before the notification, so it is complete.
 - **Restarts.** Commands are children of the Pi process: quitting, `/reload`, `/new` or `/resume`
   kills them (Pi's process-group kill). Records are saved as `mypi-shell` entries; reopening the
   session reports the killed ones with the next message, once, and ids continue.
