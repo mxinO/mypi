@@ -1,7 +1,7 @@
 // The pure helpers of the subagent extension.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cliPath, cut, dedupe, forkSeed, KIND, REPORT_LIMIT, slots, subagentModels, worktreeClean } from "../extensions/agent-helpers.ts";
+import { cliPath, cut, dedupe, forkSeed, KIND, notes, REPORT_LIMIT, slots, subagentModels } from "../extensions/agent-helpers.ts";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -107,15 +107,6 @@ test("dedupe keeps the latest copy of each notification and leaves other message
 	assert.equal(kept.at(-1), latest, "the trailing message stays");
 });
 
-test("a worktree is clean only when nothing but background-task output is untracked", () => {
-	assert.equal(worktreeClean(""), true);
-	assert.equal(worktreeClean("?? .pi/tasks/t1/output.log\n?? .pi/tasks/t2.json\n"), true);
-	assert.equal(worktreeClean("?? notes.txt\n"), false);
-	assert.equal(worktreeClean(" M .pi/settings.json\n"), false, "a tracked .pi file is work");
-	assert.equal(worktreeClean("?? .pi/extensions/x.ts\n"), false);
-	assert.equal(worktreeClean(" M src/a.ts\n?? .pi/tasks/t1.log\n"), false);
-});
-
 test("long reports are cut with a pointer to the rest", () => {
 	assert.equal(cut("short", "/f.jsonl"), "short");
 	const long = "x".repeat(REPORT_LIMIT + 5);
@@ -132,4 +123,11 @@ test("subagent models come from settings: ids or { id, note }, invalid and repea
 		[{ id: "p/a" }, { id: "p/b", note: "fast" }, { id: "p/c" }],
 	);
 	assert.deepEqual(subagentModels({ subagents: { models: [" p/d ", "p/d"] } }), [{ id: "p/d" }]);
+});
+
+test("the others line counts subagents and background commands", () => {
+	assert.equal(notes.others(2, 0), "2 other subagents are still running.");
+	assert.equal(notes.others(1, 0), "1 other subagent is still running.");
+	assert.equal(notes.others(0, 1), "1 background command is still running.");
+	assert.equal(notes.others(1, 2), "1 other subagent and 2 background commands are still running.");
 });

@@ -7,7 +7,7 @@ model web search and fetch, subagents, a todo list and background shell tasks. `
 gaps by **collecting existing popular Pi plugins and MCP servers** and narrowing each one down to
 what we need. Where no plugin matches what Claude Code and Codex do, and matching it would take a
 fork or a large patch, mypi writes a small tool of its own instead (todo list, command guard,
-subagents).
+subagents, background commands).
 
 Requirements:
 
@@ -62,12 +62,13 @@ Measured on the first request of a session (characters / 4):
 | | System prompt | Tools | Total |
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
-| mypi, plugins as shipped | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~1.7k | ~3.7k | ~5.4k |
+| mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
+| mypi | ~0.8k | ~3.1k | ~3.9k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
-subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below). Left as shipped:
-pi-background-tasks' guidance (~1k), which has no switch. The four subagent tools cost ~1.1k.
+subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and
+pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`).
+The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k.
 
 ### Subagents are mypi's own
 
@@ -86,8 +87,8 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
 | Wait | none: the report starts a turn | `wait_agent` | none: the report starts a turn |
 | Steer, interrupt | `SendMessage` | `send_input`, `interrupt` | `agent_send`, `interrupt` |
 | Continue a finished or stopped child | `SendMessage` | `send_input` / `resume_agent` | `agent_send` (reopens its saved session) |
-| Stop | `TaskStop` | `close_agent` | `agent_stop`; the user: `/agents stop <id>` |
-| List | `/tasks` | `list_agents` | `agent_list` (status, latest activity, session file); `/agents` |
+| Stop | `TaskStop` | `close_agent` | `task_stop` (shared with background commands); the user: `/tasks stop <id>` |
+| List | `/tasks` | `list_agents` | `task_list` (status, latest activity, session file); `/tasks` |
 | Isolation | `isolation: "worktree"` | cloud | `isolation: "worktree"` |
 | Depth, concurrency | 1 | limits | 1; 4 running, the rest queued |
 | Named agent types | `.claude/agents` | roles | not included: Pi has no agent-definition format; a role is a prompt |
@@ -97,15 +98,16 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   the parent's CLI resource flags (`-e`, `--no-extensions`, `--no-mcp`, skills, system-prompt
   flags; read with Pi's own `parseArgs`), Pi's built-in MCP / codemode / tool_search extensions,
   the parent's project trust, model and thinking level, and the parent's active tools (so `--tools`
-  carries over) minus the four agent tools (`excludeTools`, a hard registry filter: children cannot
-  start children). It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
+  carries over) minus the four task tools (`agent`, `agent_send`, `task_stop`, `task_list`;
+  `excludeTools`, a hard registry filter: children cannot start children). It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
   costs ~150 MB and ~0.5 s. The runtime is disposed after every run, which runs `session_shutdown`,
-  so the child's MCP servers, timers and background tasks stop (the child is told so). Tasks and
+  so the child's MCP servers and timers stop. A child keeps Pi's plain foreground `bash` (no
+  `run_in_background`, no move): its final answer ends it, and it is told so. Tasks and
   messages are sent as text: a leading `/` is not a command.
 - **Every end is reported once.** Each run of a child is one function that ends in one settle step:
   it sets the final status (`done`, `failed`, `stopped`) and sends at most one notification, a
   `mypi-agent` message that starts the parent's next turn when idle and joins the current run as a
-  follow-up when busy. `agent_stop` waits for that settle and reports the real status (a child that
+  follow-up when busy. `task_stop` waits for that settle and reports the real status (a child that
   had already finished is reported done, and its report is still delivered); its own stop sends no
   notification unless the call was aborted. A stop by the user, a failure, a failed start, and a
   child the parent's restart stopped are all reported. Stall notices: a child with no model output
@@ -133,16 +135,17 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   may not replay on another model family).
 - **Worktree** isolation adds `git worktree add -b mypi/agent-<session>-<id>` from HEAD under
   `<git common dir>/mypi-worktrees/`; the child works there and is told the path it replaces.
-  After each run a worktree whose HEAD is unchanged and whose status shows nothing but untracked
-  `.pi/tasks/` output is removed with its branch; otherwise it is kept and named in the notification.
+  After each run a worktree whose HEAD is unchanged and whose status is empty is removed with its
+  branch; otherwise it is kept and named in the notification.
   Worktree commands run one at a time and retry on git lock errors.
 - **Usage**: each run's model usage is added to the parent's (`pi.appendUsage`, kind `subagent`).
 - Not included: named agent types, nested subagents. A child has no UI, so `pi-google-workspace`
   refuses its confirm-gated writes; a parent started with `--api-key` or on a llama.cpp model cannot
   pass that to a child.
 
-**RPC hosts.** A host driving Pi over RPC must treat the `agents` status (`ctx.ui.setStatus`, forwarded over RPC
-while any child is queued or running) as busy, or its idle reap stops the children. Its
+**RPC hosts.** A host driving Pi over RPC must treat the `tasks` status (`ctx.ui.setStatus`, forwarded over RPC
+while any child is queued or running, or any background command runs) as busy, or its idle reap
+stops them. Its
 `clear_queue` is covered by confirmed delivery.
 
 The model-facing text (tool descriptions, notifications, the child's note) was drafted from Codex's,
@@ -174,7 +177,7 @@ Pi runs every tool call with the user's permissions and has no safety text. Clau
 even in their most permissive modes, keep two layers, and `extensions/command-guard.ts` adds both:
 
 - **A code guard, ported from Codex** (`is_dangerous_command.rs`; Codex refuses it outright when
-  approvals are off). A `bash` or `bg_run` command that runs `rm` with `-f`/`--force` is blocked
+  approvals are off). A `bash` command (foreground or background) that runs `rm` with `-f`/`--force` is blocked
   before it runs, including inside pipes, `&&`, `if`/`for`/function bodies, `$(...)`, backticks,
   `<(...)`, `bash -c`, a here-document fed to a shell, `trap`, and wrappers with their options
   (`sudo`, `doas`, `env`, `xargs`, `find -exec`, `timeout`, `nice`, `command`, `exec`, `time`). It
@@ -192,17 +195,62 @@ even in their most permissive modes, keep two layers, and `extensions/command-gu
 Both texts were reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini. The unit
 tests port Codex's cases; the live test checks the block on Gemini, Claude and GPT.
 
+### Background commands are mypi's own
+
+pi-background-tasks sent its notification once (lost on Esc, `clear_queue` or the end of a run;
+nothing in print mode), cost ~1k tokens of guidance plus four tools, and was a separate tool the
+model had to choose up front. mypi follows Claude Code instead: `bash` (Pi's own definition,
+overridden by name, so the guard's `tool_call` hook still sees every command) gains
+`run_in_background`, and background commands share subagents' delivery, `task_stop`, `task_list`
+and `/tasks`.
+
+| | Claude Code | Codex | mypi |
+|---|---|---|---|
+| Start | `Bash` `run_in_background` | `exec_command` yields a session id | `bash` `run_in_background` |
+| Foreground runs long | moved to the background | yields after `yield_time_ms` | moved to the background after 10 minutes (no `timeout` given) |
+| Result | a notification starts a turn | poll `write_stdin` | a notification starts a turn (confirmed delivery), with the last lines |
+| Output | an output file | `write_stdin` | an output file, read with `read` |
+| Stop, list | `TaskStop`, `/tasks` | TUI | `task_stop`, `task_list`, `/tasks` |
+| stdin | no | yes (PTY) | no |
+
+- **Pi's bash does the work** (`extensions/shell.ts`): each call builds Pi's definition with the
+  settings' `shellPath` and `shellCommandPrefix` and shell operations that wrap Pi's own, so the
+  prefix, session environment (`PI_SESSION_ID`…), truncation and rendering are Pi's. A background
+  call starts the real command with its own abort controller and returns at once. A foreground call
+  without `timeout` still running after 10 minutes is registered as a background command (its
+  output so far, up to 1 MB, is written first), detached from Esc, and returned early.
+- **Every end is reported once** (`extensions/shell-core.ts`, Pi-free and unit-tested): exit code,
+  timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message with
+  the output file and its last 20 lines (≤2k characters), marked as data from the command. A stop
+  by `task_stop` is confirmed by its result only.
+- **Output** is written as it arrives to `<session dir>/<session id>.tasks/b<N>.log` (or the system
+  temporary directory for a session without a file), cleaned of terminal escapes, a carriage return
+  ending a line, capped at 20 MB; the file is closed before the notification, so it is complete.
+- **Restarts.** Commands are children of the Pi process: quitting, `/reload`, `/new` or `/resume`
+  kills them (Pi's process-group kill). Records are saved as `mypi-shell` entries; reopening the
+  session reports the killed ones with the next message, once, and ids continue.
+- **Print and JSON mode** wait for running commands like for subagents. Commands still running when
+  only they remain are named to the model once, so it can stop what will not end by itself (a
+  server); then the run waits, printing one line to stderr, until they end or Ctrl-C.
+- **Subagents** have no background commands: a child's final answer ends it, so a command left
+  running would either hang it or die unreported.
+- The model-facing text was reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini.
+  The live tests check a notification starting a turn with the output file, the guard on a
+  background command, `task_stop` killing the process, a notification surviving Esc and
+  `clear_queue`, print mode (waiting, and a left-over server stopped), the 10-minute move (shortened
+  by `MYPI_TEST_MOVE_SECONDS`), and a restart notice.
+
 ## What is in v1
 
 | Gap | Plugin (pinned) | Narrowing |
 |---|---|---|
 | Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search; `source_check` and its slash commands off. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
-| Subagents | mypi's `extensions/agent.ts` | See "Subagents are mypi's own". |
+| Subagents | mypi's `extensions/tasks.ts`, `agent.ts` | See "Subagents are mypi's own". |
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
-| Background shell tasks | `pi-background-tasks@2.6.10` (ISC) | Manifest: `background-tasks.js` only; its `anthropic-attribution.js` replaces Pi's `anthropic` provider and is not loaded. Environment: `PI_BG_FEATURES=process` (no delegate, Fusion, attested runs or attribution), no shell telemetry wrapping, no update check. It writes task output under `.pi/tasks/` in the project. Declares Pi 0.81–0.84 only; works on 1.9.1 (live test). |
+| Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Google Docs, Sheets, Slides | `pi-google-workspace` (ours, git dependency) | Its extension via the manifest; its MCP server via the managed `mcp.json` entry. Replaces the current separate install. |
 
-Search, todo, background tasks and subagents were checked live in RPC mode (no UI) on Pi 1.9.1;
+Search, todo, background commands and subagents were checked live in RPC mode (no UI) on Pi 1.9.1;
 `pi-google-workspace` is already in daily use.
 
 ## Configuration ownership
@@ -235,10 +283,6 @@ A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-con
   `~/.pi/agent/.mypi/backups/<timestamp>/` (mode `0700`), keeping the newest 10.
 - `--dry-run` prints the leaf changes and writes nothing. Re-running is idempotent.
 - No secrets: keys are `!command` sources that read Pi's own `auth.json` at request time.
-
-Environment-only switches (pi-background-tasks reads `PI_BG_FEATURES` etc. only from the
-environment) are set by `mypi`'s own first extension, `extensions/env-defaults.ts`, before the
-plugins activate; a value the user exports wins.
 
 ## One-command install, and upgrades that do not break running Pi processes
 
@@ -285,9 +329,9 @@ they get `mypi` like interactive `pi`. Later, a worker can be isolated with
   reports the registered tools and commands, which must equal the expected sets exactly. An
   upstream that adds a tool or command fails until we decide to keep or drop it.
 - **Live (`MYPI_LIVE=1`, needs the user's `auth.json`/`models.json`, linked not copied):** one web
-  search, one todo update, a blocked forced `rm`, one background task, and subagents (see
-  "Subagents are mypi's own"), each asserting the
-  observable effect (a fresh source URL, todo state, the task's output line, the child's answer).
+  search, one todo update, a blocked forced `rm`, background commands and subagents (see their
+  sections), each asserting the observable effect (a fresh source URL, todo state, a command's
+  output file and notification, the child's answer).
 
 ## Upstream work (optional, removes config or patches later)
 

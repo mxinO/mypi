@@ -35,9 +35,7 @@ export function makeAgentDir({ live = false } = {}) {
 
 /** The environment a test Pi runs with: the caller's, minus mypi's own switches, plus overrides. */
 export function testEnv(extra) {
-	const env = { ...process.env, PI_OFFLINE: "1" };
-	for (const name of Object.keys(env)) if (name.startsWith("PI_BG_")) delete env[name];
-	return { ...env, ...extra };
+	return { ...process.env, PI_OFFLINE: "1", ...extra };
 }
 
 export function startMypi({ agent, cwd, extraArgs = [], env = {} }) {

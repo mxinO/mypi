@@ -113,7 +113,7 @@ test("a model error and a failed start are reported as failures", async () => {
 	assert.match(broken.notes[0].text, /failed: could not start: unknown model x\/y\./);
 });
 
-test("a stop by the parent is confirmed by agent_stop alone; by the user, by a notification", async () => {
+test("a stop by the parent is confirmed by task_stop alone; by the user, by a notification", async () => {
 	const h = harness();
 	h.agents.start(h.record("a1"));
 	h.agents.start(h.record("a2"));
@@ -237,23 +237,6 @@ test("queued children wait for a slot, read messages when they start, and can be
 	assert.match(h.notes[0].text, /finished/);
 });
 
-test("a notification says how many other subagents are still running", async () => {
-	const h = harness();
-	h.agents.start(h.record("a1"));
-	h.agents.start(h.record("a2"));
-	h.agents.start(h.record("a3"));
-	await settle();
-	h.sessions[0].finish("r1");
-	await settle();
-	assert.match(h.notes[0].text, /\n\n2 other subagents are still running\.$/);
-	h.sessions[1].finish("r2");
-	await settle();
-	assert.match(h.notes[1].text, /\n\n1 other subagent is still running\.$/);
-	h.sessions[2].finish("r3");
-	await settle();
-	assert.match(h.notes[2].text, /r3$/);
-});
-
 test("stall notices: one for an idle child, one for a long tool call, again only after new activity", async () => {
 	const h = harness();
 	h.agents.start(h.record("a1"));
@@ -266,7 +249,7 @@ test("stall notices: one for an idle child, one for a long tool call, again only
 	h.agents.tick();
 	h.agents.tick();
 	assert.equal(h.notes.length, 1);
-	assert.match(h.notes[0].text, /no model output or tool activity for 10 minutes \(still running\)\. To intervene, use agent_send with interrupt, or agent_stop\.\]$/);
+	assert.match(h.notes[0].text, /no model output or tool activity for 10 minutes \(still running\)\. To intervene, use agent_send with interrupt, or task_stop\.\]$/);
 	hooks.toolStart("t1", "bash");
 	h.clock(TOOL_MINUTES * 60_000);
 	h.agents.tick();
@@ -342,9 +325,9 @@ test("a message sent while the run is ending continues the child after its repor
 	assert.deepEqual(h.sessions[1].prompts, ["one more thing"]);
 });
 
-test("an unknown id is an error naming agent_list", () => {
+test("an unknown id is an error naming task_list", () => {
 	const h = harness();
-	assert.throws(() => h.agents.send("a9", "x", false), /No subagent a9\. agent_list/);
+	assert.throws(() => h.agents.send("a9", "x", false), /No subagent a9\. task_list/);
 });
 
 test("a stop that arrives after the final answer, before the run notices, still reports done", async () => {

@@ -1,13 +1,13 @@
 // Refuses `rm` with a force option, the guard Codex keeps even with approvals off
 // (openai/codex codex-rs/shell-command/src/command_safety/is_dangerous_command.rs), and adds one
 // system-prompt rule about irreversible actions, close to Claude Code's. It covers the shell tools
-// mypi ships, `bash` and `bg_run`, in parent sessions and subagent children alike.
+// mypi ships, `bash` (foreground or background), in parent sessions and subagent children alike.
 //
 // This is a guard against accidents, not a sandbox: like Codex it reads the literal script only, so
 // `$cmd -rf`, a script file, or another program that deletes files is not seen.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const SHELL_TOOLS = new Set(["bash", "bg_run"]);
+const SHELL_TOOLS = new Set(["bash"]);
 
 // The wording was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini against Codex's and Claude
 // Code's own text. Two constraints shaped it: the block message must not teach a way around the

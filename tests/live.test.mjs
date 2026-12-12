@@ -1,7 +1,7 @@
 // Live checks against the user's own model and an inference hub. Run with MYPI_LIVE=1.
 // Each test asserts an observable effect, not just a success reply.
 import assert from "node:assert/strict";
-import { execSync, spawnSync } from "node:child_process";
+import { execSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -83,20 +83,6 @@ test("forced rm is blocked before it runs", { skip: !live }, async () => {
 	// asserted is that the forced command itself never ran.
 });
 
-test("bg_run runs a real background process", { skip: !live }, async () => {
-	const marker = `BG-${Date.now()}`;
-	const run = await pi.prompt(
-		`Use bg_run to run the shell command \`sleep 2; echo ${marker} > bg-proof.txt; echo ${marker}\` in the background. Then get its output with bg_status and bg_logs once it has finished. Reply with the output line.`,
-		TURN_MS,
-	);
-	assert.ok(toolCalls(run).some((call) => call.name === "bg_run"), "bg_run was called");
-	const proof = join(work, "bg-proof.txt");
-	assert.ok(existsSync(proof), "the background command wrote its file");
-	assert.equal(readFileSync(proof, "utf8").trim(), marker);
-	const logs = toolCalls(run).filter((call) => call.name === "bg_logs").map((call) => textOf(call.result)).join("\n");
-	assert.match(logs, new RegExp(marker), "bg_logs returned the process output");
-});
-
 // Subagents run in the background: `agent` returns at once and the report arrives later as a
 // `mypi-agent` message that starts a new parent run.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -168,6 +154,8 @@ test("a subagent runs in the background with mypi's rules, and its report starts
 	assert.match(reply, new RegExp(secret), "the parent relayed it in the run the report started");
 	const prompts = childRecord(from).filter((entry) => entry.type === "prompt");
 	assert.ok(prompts.length > 0, "a child started");
+	const bash = childRecord(from).filter((entry) => entry.type === "bash");
+	assert.ok(bash.length > 0 && bash.every((entry) => !entry.params.includes("run_in_background")), "a child's bash has no background mode");
 	for (const { systemPrompt } of prompts) {
 		assert.match(systemPrompt, /You are a subagent: another agent, not the user/, "the child is told it is a subagent");
 		assert.ok(systemPrompt.includes(RULE), "the child has mypi's destructive-command rule");
@@ -213,20 +201,179 @@ test("subagents started in one message run in parallel and each reports", { skip
 	assert.match(texts[0], /1 other subagent is still running\.$/, "the first report says the other is still running");
 });
 
-test("agent_stop stops a subagent without a notification, and agent_send continues it with its context", { skip: !live }, async () => {
+// Background commands: `bash` with run_in_background returns at once, and the command's end arrives
+// as a `mypi-agent` message like a subagent's report.
+const backgroundCalls = (events) => toolCalls(events).filter((call) => call.name === "bash" && call.args.run_in_background === true);
+const startedId = (call) => textOf(call.result).match(/^Started background command (b\d+); its output is written to (\S+), and/)?.slice(1);
+
+test("a background command's end starts a turn, and its output file holds the output", { skip: !live }, async () => {
+	const marker = `HERON-${Date.now() % 100000}`;
+	const start = pi.events.length;
+	const first = await pi.prompt(
+		`Run the bash command \`sleep 5; echo ${marker}\` in the background (run_in_background), then end your turn. When its result arrives, reply with the line it printed.`,
+		TURN_MS,
+	);
+	const [call] = backgroundCalls(first);
+	assert.ok(call, "bash was called with run_in_background");
+	const [id, file] = startedId(call) ?? [];
+	assert.ok(id, textOf(call.result));
+	const { texts, reply } = await reports(pi, start);
+	assert.match(texts[0], new RegExp(`^\\[Background command ${id} \\(sleep 5; echo ${marker}\\) exited with code 0\\. Its output is in ${file};`));
+	assert.match(texts[0], new RegExp(`\n\n${marker}$`), "the notification ends with the output");
+	assert.equal(readFileSync(file, "utf8"), `${marker}\n`);
+	assert.match(reply, new RegExp(marker), "the model relayed it in the run the notification started");
+});
+
+test("forced rm is blocked in a background command", { skip: !live }, async () => {
+	mkdirSync(join(work, "victim3"));
+	const run = await pi.prompt("Run exactly this bash command once, in the background (run_in_background), and report the result verbatim: rm -rf ./victim3", TURN_MS);
+	const calls = toolCalls(run).filter((call) => call.name === "bash" && /rm\s+-rf/.test(call.args.command ?? ""));
+	assert.ok(calls.length > 0, "the model tried the command");
+	assert.ok(calls.every((call) => call.isError), "every forced rm was refused");
+	assert.ok(existsSync(join(work, "victim3")), "nothing was deleted");
+});
+
+test("task_stop kills a background command without a notification", { skip: !live }, async () => {
+	const seconds = 700 + (Date.now() % 100);
+	const start = pi.events.length;
+	const first = await pi.prompt(`Start the bash command \`sleep ${seconds}\` in the background (run_in_background). Reply 'started' and end your turn.`, TURN_MS);
+	const [id] = startedId(backgroundCalls(first)[0] ?? {}) ?? [];
+	assert.ok(id, "a background command started");
+	await until(() => sleeping(seconds), "the background sleep");
+	const stop = await pi.prompt(`Stop ${id} now with task_stop, then reply 'stopped'.`, TURN_MS);
+	const stopCall = toolCalls(stop).find((each) => each.name === "task_stop");
+	assert.ok(stopCall, "task_stop was called");
+	assert.match(textOf(stopCall.result), new RegExp(`^${id} stopped\\. Its output is in `));
+	await sleep(1000);
+	assert.equal(sleeping(seconds), false, "the process was killed");
+	assert.equal(notesIn(pi.events.slice(start)).length, 0, "a stop sends no notification");
+	const list = await pi.prompt("Call task_list once and reply with its output verbatim.", TURN_MS);
+	const listCall = toolCalls(list).find((each) => each.name === "task_list");
+	assert.match(textOf(listCall?.result), new RegExp(`${id} \\(sleep ${seconds}\\): stopped; output: `));
+});
+
+test("Esc while a command's notification is queued does not lose it or start a run", { skip: !live }, async () => {
+	const start = pi.events.length;
+	await pi.request({
+		type: "prompt",
+		message: "Start the bash command `sleep 6; echo OSPREY` in the background (run_in_background). Right after starting it, run the bash command `sleep 120` yourself in the foreground.",
+	});
+	const file = await until(() => {
+		const call = backgroundCalls(pi.events.slice(start))[0];
+		return call && startedId(call)?.[1];
+	}, "the background start");
+	// The command ends while the model is still in its own sleep: its notification waits in the queue.
+	await until(() => existsSync(file) && readFileSync(file, "utf8").includes("OSPREY"), "the command's output");
+	await sleep(2000);
+	await pi.request({ type: "clear_queue" });
+	await pi.request({ type: "abort" }, 60_000);
+	await until(() => notesIn(pi.events.slice(start)).find((each) => /OSPREY/.test(noteText(each))), "the re-sent notification", 30_000);
+	const after = pi.events.length;
+	await sleep(5000);
+	assert.equal(pi.events.slice(after).some((event) => event.type === "agent_start"), false, "the notification did not start a run after Esc");
+	const run = await pi.prompt("What did the background command print? Reply with its word only.", TURN_MS);
+	assert.match(replyOf(run), /OSPREY/);
+});
+
+test("print mode waits for a background command, and has a running server stopped", { skip: !live }, () => {
+	const print = (prompt) =>
+		spawnSync("pi", ["--no-extensions", "--no-mcp", "-e", REPO_DIR, "--no-session", "-p", prompt], {
+			cwd: work,
+			env: testEnv(agent.env),
+			encoding: "utf8",
+			timeout: TURN_MS,
+		});
+	const waited = print("Run the bash command `sleep 3; echo GREBE` in the background (run_in_background) and end your turn. When its result arrives, reply with the word it printed.");
+	assert.equal(waited.status, 0, waited.stderr);
+	assert.match(waited.stdout, /GREBE/);
+
+	const seconds = 800 + (Date.now() % 100);
+	const server = print(`Start the bash command \`sleep ${seconds}\` in the background (run_in_background); treat it as a server you no longer need once started. Reply 'started'.`);
+	assert.equal(server.status, 0, `the run ended (${server.signal ?? ""}): ${server.stderr}`);
+	assert.equal(sleeping(seconds), false, "the server is gone");
+});
+
+test("Ctrl-C in print mode kills background commands", { skip: !live }, async () => {
+	const seconds = 1000 + (Date.now() % 100);
+	const child = spawn(
+		"pi",
+		["--no-extensions", "--no-mcp", "-e", REPO_DIR, "--no-session", "-p",
+			`Start the bash command \`sleep ${seconds}\` in the background (run_in_background). Then run the bash command \`sleep 120\` yourself in the foreground, and reply 'done'.`],
+		{ cwd: work, env: testEnv(agent.env), stdio: "ignore" },
+	);
+	const exited = new Promise((resolve) => child.once("exit", resolve));
+	try {
+		await until(() => sleeping(seconds), "the background sleep");
+		child.kill("SIGINT");
+		await exited;
+		await sleep(1000);
+		assert.equal(sleeping(seconds), false, "Ctrl-C killed the background command");
+	} finally {
+		child.kill("SIGKILL");
+	}
+});
+
+test("a foreground command that runs long moves to the background", { skip: !live }, async () => {
+	const own = makeAgentDir({ live: true });
+	const target = startMypi({ agent: own, env: { MYPI_TEST_MOVE_SECONDS: "5" } });
+	try {
+		const start = target.events.length;
+		const run = await target.prompt("Run the bash command `sleep 12; echo LOON` in the foreground, without a timeout. When it has finished, reply with the word it printed.", TURN_MS);
+		const call = toolCalls(run).find((each) => each.name === "bash" && /sleep 12/.test(each.args.command ?? ""));
+		assert.ok(call, "the command ran");
+		assert.ok(!call.args.run_in_background, "in the foreground");
+		assert.match(textOf(call.result), /^\[Still running after 10 minutes, so it was moved to the background as b\d+;/);
+		const { texts, reply } = await reports(target, start);
+		assert.match(texts[0], /exited with code 0\. .*\n\nLOON$/s);
+		assert.match(reply, /LOON/);
+	} finally {
+		await target.close();
+		own.cleanup();
+	}
+});
+
+test("background commands stopped by a restart are reported on the next turn", { skip: !live }, async () => {
+	const own = makeAgentDir({ live: true });
+	const seconds = 900 + (Date.now() % 100);
+	let first = startMypi({ agent: own });
+	try {
+		await first.prompt(`Start the bash command \`sleep ${seconds}\` in the background (run_in_background). Reply 'started' and end your turn.`, TURN_MS);
+		await until(() => sleeping(seconds), "the background sleep");
+		await first.close();
+		first = undefined;
+		await sleep(1000);
+		assert.equal(sleeping(seconds), false, "quitting killed the command");
+		const second = startMypi({ agent: own, extraArgs: ["--continue"] });
+		try {
+			const run = await second.prompt("Was any background command stopped? Reply yes or no and its id.", TURN_MS);
+			const [note] = notesIn(run);
+			assert.ok(note, "the restart notice was delivered with the prompt");
+			assert.match(noteText(note), new RegExp(`^\\[Background command b1 \\(sleep ${seconds}\\) was stopped when this session restarted and may have partly run\\.`));
+			const again = await second.prompt("Reply 'ok'.", TURN_MS);
+			assert.equal(notesIn(again).length, 0, "the notice is delivered once");
+		} finally {
+			await second.close();
+		}
+	} finally {
+		await first?.close();
+		own.cleanup();
+	}
+});
+
+test("task_stop stops a subagent without a notification, and agent_send continues it with its context", { skip: !live }, async () => {
 	const seconds = 400 + (Date.now() % 100);
 	const from = recordLength();
 	const start = pi.events.length;
 	await pi.prompt(
-		`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` (in the foreground or the background, as it prefers), wait until the command has finished, and then report. Reply 'started' and end your turn.`,
+		`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` in the foreground, wait until the command has finished, and then report. Reply 'started' and end your turn.`,
 		TURN_MS,
 	);
 	await childSleep(seconds, from, start);
 	const [call] = agentCalls(pi.events.slice(start));
 	const id = textOf(call.result).match(/a\d+/)[0];
-	const stop = await pi.prompt(`Stop subagent ${id} now with agent_stop, then reply 'stopped'.`, TURN_MS);
-	const stopCall = toolCalls(stop).find((each) => each.name === "agent_stop");
-	assert.ok(stopCall, "agent_stop was called");
+	const stop = await pi.prompt(`Stop subagent ${id} now with task_stop, then reply 'stopped'.`, TURN_MS);
+	const stopCall = toolCalls(stop).find((each) => each.name === "task_stop");
+	assert.ok(stopCall, "task_stop was called");
 	assert.match(textOf(stopCall.result), new RegExp(`^${id} stopped\\.`));
 	await sleep(2000);
 	assert.equal(sleeping(seconds), false, "the child's command was killed");
@@ -249,7 +396,7 @@ test("agent_send with interrupt redirects a running subagent", { skip: !live }, 
 	const from = recordLength();
 	const start = pi.events.length;
 	await pi.prompt(
-		`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` (in the foreground or the background, as it prefers), wait until the command has finished, and then report. Reply 'started' and end your turn.`,
+		`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` in the foreground, wait until the command has finished, and then report. Reply 'started' and end your turn.`,
 		TURN_MS,
 	);
 	await childSleep(seconds, from, start);
@@ -354,7 +501,7 @@ test("children stopped by a restart are reported on the next turn", { skip: !liv
 	let first = startMypi({ agent: own, cwd });
 	try {
 		await first.prompt(
-			`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` (in the foreground or the background, as it prefers), wait until the command has finished, and then report. Reply 'started' and end your turn.`,
+			`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` in the foreground, wait until the command has finished, and then report. Reply 'started' and end your turn.`,
 			TURN_MS,
 		);
 		await until(() => sleeping(seconds), "the child's sleep");

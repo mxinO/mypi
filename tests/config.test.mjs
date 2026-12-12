@@ -124,11 +124,11 @@ describe("applyConfig on an agent dir", () => {
 	});
 
 	test("standalone installs of bundled plugins are superseded, others kept", () => {
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-web-access@0.40.0", { source: "npm:pi-background-tasks" }, "npm:pi-unrelated", "git:github.com/x/y"] }));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-web-access@0.40.0", { source: "npm:pi-google-workspace" }, "npm:pi-unrelated", "git:github.com/x/y"] }));
 		applyConfig({ mypiPath: mypi, env });
 		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-unrelated", "git:github.com/x/y", mypi]);
 		applyConfig({ mypiPath: mypi, env, uninstall: true });
-		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-web-access@0.40.0", { source: "npm:pi-background-tasks" }, "npm:pi-unrelated", "git:github.com/x/y"]);
+		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-web-access@0.40.0", { source: "npm:pi-google-workspace" }, "npm:pi-unrelated", "git:github.com/x/y"]);
 	});
 
 	test("a new mypi path replaces the old entry", () => {

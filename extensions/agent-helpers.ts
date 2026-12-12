@@ -92,17 +92,6 @@ export function dedupe(messages: any[]): any[] | undefined {
 	return kept.length === messages.length ? undefined : kept;
 }
 
-/**
- * Whether a worktree holds no work: `git status --porcelain` shows nothing but untracked files under
- * `.pi/tasks/` (pi-background-tasks output). Tracked files under `.pi/` count as work.
- */
-export function worktreeClean(porcelain: string): boolean {
-	return porcelain
-		.split("\n")
-		.filter(Boolean)
-		.every((line) => line.startsWith("?? ") && line.slice(3).replace(/^"/, "").startsWith(".pi/tasks/"));
-}
-
 export const REPORT_LIMIT = 20_000;
 
 /** The report, cut to REPORT_LIMIT characters with a pointer to the rest. */
@@ -151,12 +140,15 @@ export const notes = {
 	stoppedByUser: (who: string) => `[Subagent ${who} was stopped by the user. It may have changed files. Continue it only if the user asks.]`,
 	stopped: (who: string) => `[Subagent ${who} was stopped. It may have changed files; agent_send can continue it.]`,
 	idle: (who: string, minutes: number) =>
-		`[Subagent ${who} has had no model output or tool activity for ${minutes} minutes (still running). To intervene, use agent_send with interrupt, or agent_stop.]`,
+		`[Subagent ${who} has had no model output or tool activity for ${minutes} minutes (still running). To intervene, use agent_send with interrupt, or task_stop.]`,
 	longTool: (who: string, tool: string, minutes: number) =>
-		`[Subagent ${who} has been running ${tool} for ${minutes} minutes (still running). To intervene, use agent_send with interrupt, or agent_stop.]`,
+		`[Subagent ${who} has been running ${tool} for ${minutes} minutes (still running). To intervene, use agent_send with interrupt, or task_stop.]`,
 	kept: (path: string, branch: string) =>
 		`Its changes are in worktree ${path} on branch ${branch}, not merged; remove them only if the user asks.`,
-	others: (count: number) => `${count} other subagent${count === 1 ? " is" : "s are"} still running.`,
+	others: (agents: number, commands: number) => {
+		const parts = [agents && `${agents} other subagent${agents === 1 ? "" : "s"}`, commands && `${commands} background command${commands === 1 ? "" : "s"}`].filter(Boolean);
+		return `${parts.join(" and ")} ${agents + commands === 1 ? "is" : "are"} still running.`;
+	},
 	restart: (whos: string[]) =>
 		`[Subagent${whos.length === 1 ? "" : "s"} ${whos.join(", ")} ${whos.length === 1 ? "was" : "were"} stopped when this session restarted and may have changed files. agent_send can continue ${whos.length === 1 ? "it" : "them"} if the user still wants that work.]`,
 };

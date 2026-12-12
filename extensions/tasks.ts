@@ -1,0 +1,285 @@
+// mypi's background tasks: subagents (agent.ts) and background shell commands (shell.ts), shaped like
+// Claude Code's. Both report through one confirmed-delivery path, and share `task_stop`, `task_list`
+// and `/tasks`.
+//
+// Delivery: a task's end is a custom message that starts the parent's next turn (or joins the current
+// one). It stays pending until the message is in the transcript, and is re-sent when Esc, RPC's
+// clear_queue or the end of a run dropped it. Print and JSON mode end when a run settles, so there the
+// run waits for running tasks and takes their messages instead.
+//
+// Subagents load this extension too (they are sessions in the same harness), marked by CHILD_FLAG:
+// there it adds no `bash` override, so a child keeps Pi's plain bash. A child's final answer ends it,
+// so a background command in a child could only hang it or die unreported.
+//
+// The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
+// the same care.
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import type { ChildRecord, Note } from "./agent-core.ts";
+import { dedupe, KIND, name, notes } from "./agent-helpers.ts";
+import { CHILD_FLAG, type Hub, registerSubagents, result } from "./agent.ts";
+import { type ShellRecord, Shells, shellNotes } from "./shell-core.ts";
+import { shellTool } from "./shell.ts";
+
+/** The custom entry type of background command records (notifications use KIND, like subagents'). */
+const SHELL_KIND = "mypi-shell";
+// A notification not seen in the transcript is re-sent after each run; past this many tries it is
+// still re-sent but no longer starts a run by itself.
+const MAX_WAKES = 3;
+
+export const STOP_DESCRIPTION =
+	"Stop a background command or subagent and wait until it has stopped; return its final status. Actions already taken are not undone. A stop sends no message; if the task ended first, its message still arrives. A stopped subagent's conversation is kept, so agent_send can continue it.";
+
+export const LIST_DESCRIPTION =
+	"List this session's background commands and subagents: id, label, status, latest activity, and output or session file (read the end of it to check a running command or a stuck or failed task, or for the rest of a cut report).";
+
+const IdParams = Type.Object({ id: Type.String({ description: "The background command's or subagent's id." }) });
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+export default function (pi: ExtensionAPI) {
+	pi.registerFlag(CHILD_FLAG, { type: "boolean", default: false, description: "Internal: set by mypi in its subagents." });
+
+	let oneShot = false;
+	let onInterrupt: (() => void) | undefined;
+	// Notifications not yet seen in the transcript, by key.
+	const pending = new Map<string, { note: Note; tries: number; details?: object }>();
+	// Print and JSON mode: notifications the settle waiter hands to the run.
+	const printQueue: Note[] = [];
+	let wake = () => {};
+
+	const send = (note: Note, triggerTurn: boolean, details: object = {}) =>
+		pi.sendMessage({ customType: KIND, content: note.text, display: true, details: { key: note.key, ...details } }, { deliverAs: "followUp", triggerTurn });
+
+	const hub: Hub = {
+		owner: "",
+		notify(note) {
+			// An end says what else is still running, so the model knows whether to keep waiting.
+			if (!note.key.includes(":stall:")) {
+				const others = [agents.activeCount(), shells.activeCount()] as const;
+				if (others[0] + others[1]) note = { ...note, text: `${note.text}\n\n${notes.others(...others)}` };
+			}
+			if (oneShot) {
+				printQueue.push(note);
+				wake();
+				return;
+			}
+			pending.set(note.key, { note, tries: 0 });
+			send(note, true);
+		},
+		changed() {
+			const running = [
+				agents.activeCount() && `${plural(agents.activeCount(), "subagent")} running`,
+				shells.activeCount() && plural(shells.activeCount(), "background command"),
+			].filter(Boolean);
+			hub.ctx?.ui.setStatus("tasks", running.length ? running.join(", ") : undefined);
+			wake();
+		},
+	};
+	const agents = registerSubagents(pi, hub);
+	const shells = new Shells({
+		notify: (note) => hub.notify(note),
+		persist: (record) => pi.appendEntry(SHELL_KIND, record),
+		changed: () => hub.changed(),
+	});
+	const registerBash = shellTool(pi, shells, () => hub.owner);
+
+	pi.on("session_start", (_event, ctx) => {
+		hub.ctx = ctx;
+		hub.owner = ctx.sessionManager.getSessionId();
+		oneShot = ctx.mode === "print" || ctx.mode === "json";
+		const child = pi.getFlag(CHILD_FLAG) === true;
+		if (!child) registerBash();
+		// Pi's print mode has no SIGINT handler, and commands run in their own process groups, so Ctrl-C
+		// would end Pi and leave them running: kill them first, then let the default handler end Pi.
+		if (oneShot && !child && !onInterrupt) {
+			onInterrupt = () => {
+				process.off("SIGINT", onInterrupt!);
+				void shells.shutdown();
+				void agents.shutdown();
+				process.kill(process.pid, "SIGINT");
+			};
+			process.on("SIGINT", onInterrupt);
+		}
+
+		// Rebuild the registries from this session's own records (a forked session does not adopt them).
+		const own = <T>(type: string) => {
+			const records = new Map<string, T>();
+			for (const entry of ctx.sessionManager.getEntries() as any[]) {
+				if (entry.type === "custom" && entry.customType === type && entry.data?.owner === hub.owner) records.set(entry.data.id, entry.data);
+			}
+			return [...records.values()];
+		};
+		const toReport: (ChildRecord | ShellRecord)[] = [...agents.restore(own<ChildRecord>(KIND)), ...shells.restore(own<ShellRecord>(SHELL_KIND))];
+		// Shown with the user's next message; confirmed (and the tasks marked reported) when seen.
+		const later = (key: string, text: string, ids: string[]) => {
+			pending.set(key, { note: { key, text }, tries: MAX_WAKES, details: { ids } });
+			pi.sendMessage({ customType: KIND, content: text, display: true, details: { key, ids } }, { deliverAs: "nextTurn" });
+		};
+		const stopped = toReport.filter((record) => record.restartNotice);
+		for (const [prefix, restart] of [
+			["a", notes.restart],
+			["b", shellNotes.restart],
+		] as const) {
+			const these = stopped.filter((record) => record.id.startsWith(prefix));
+			if (!these.length) continue;
+			const ids = these.map((record) => record.id);
+			later(`restart:${ids.join(",")}:${Date.now()}`, restart(these.map((record) => name(record.id, record.label))), ids);
+		}
+		for (const record of toReport) {
+			if (record.undelivered) later(`undelivered:${record.id}:${"runs" in record ? record.runs : ""}`, record.undelivered, [record.id]);
+		}
+	});
+
+	pi.on("session_shutdown", async () => {
+		if (onInterrupt) process.off("SIGINT", onInterrupt);
+		onInterrupt = undefined;
+		await shells.shutdown();
+	});
+
+	// Confirmed delivery: a notification is pending until its message is in the transcript.
+	pi.on("message_end", (event) => {
+		const message = event.message as any;
+		if (message.role !== "custom" || message.customType !== KIND) return;
+		pending.delete(message.details?.key);
+		if (message.details?.ids) {
+			agents.restartReported(message.details.ids);
+			shells.restartReported(message.details.ids);
+		}
+	});
+	// A re-sent notification can meet its original (left in the queue) in one context.
+	pi.on("context", (event) => {
+		const messages = dedupe(event.messages);
+		return messages ? { messages } : undefined;
+	});
+	// Esc and RPC's clear_queue drop queued notifications, and one sent as a run ends can miss it: re-send
+	// what was not seen. After Esc it is added without starting a run, so the interrupt holds.
+	// All but the last are added at once (when idle, Pi appends them without a run); the last starts at
+	// most one run, so several stranded notifications cost one run.
+	pi.on("agent_settled", (event) => {
+		const entries = [...pending.values()];
+		entries.forEach((entry, index) => {
+			entry.tries++;
+			send(entry.note, index === entries.length - 1 && !event.aborted && entry.tries <= MAX_WAKES, entry.details);
+		});
+	});
+	pi.on("session_compact", () => {
+		for (const entry of pending.values()) send(entry.note, entry.tries < MAX_WAKES, entry.details);
+	});
+
+	// Print and JSON mode end when the run settles, so the run waits here for running tasks and takes
+	// their notifications as messages. Commands left running (say, a server) are named to the model once,
+	// so it can stop what it no longer needs. Pi gives this wait no abort signal: a signal stops the tasks.
+	const named = new Set<string>();
+	const entry = (note: Note) => ({ type: "custom_message" as const, customType: KIND, content: note.text, display: true, details: { key: note.key } });
+	pi.on("agent_before_settle", async () => {
+		if (!oneShot) return;
+		const running = () => shells.list().filter((record) => record.status === "running");
+		if (!printQueue.length && !agents.activeCount() && running().some((record) => !named.has(record.id))) {
+			const commands = running();
+			for (const record of commands) named.add(record.id);
+			const ids = commands.map((record) => record.id).join(",");
+			return { entries: [entry({ key: `waiting:${ids}`, text: shellNotes.waiting(commands.map((record) => name(record.id, record.label))) })], continue: true };
+		}
+		const active = () => agents.activeCount() + shells.activeCount();
+		if (!printQueue.length && !active()) return;
+		if (!printQueue.length && !agents.activeCount()) {
+			process.stderr.write(`mypi: waiting for ${running().map((record) => name(record.id, record.label)).join(", ")}; Ctrl-C stops them.\n`);
+		}
+		// SIGINT is handled for the whole run (session_start); Pi's own SIGTERM/SIGHUP handlers wait for
+		// this run, so these stop the tasks to end the wait.
+		const signals = ["SIGTERM", "SIGHUP"] as const;
+		const onSignal = () => {
+			for (const each of signals) process.off(each, onSignal);
+			void agents.shutdown();
+			void shells.shutdown();
+			wake();
+		};
+		for (const each of signals) process.on(each, onSignal);
+		try {
+			while (!printQueue.length && active()) await new Promise<void>((done) => (wake = done));
+		} finally {
+			for (const each of signals) process.off(each, onSignal);
+			wake = () => {};
+		}
+		if (!printQueue.length) return;
+		return { entries: printQueue.splice(0).map(entry), continue: true };
+	});
+
+	const listText = () =>
+		[
+			...shells.list().map((record) =>
+				[
+					`${name(record.id, record.label)}: ${record.status}${record.exitCode !== undefined ? ` (exit code ${record.exitCode})` : ""}`,
+					`output: ${record.file}`,
+				].join("; "),
+			),
+			...agents.list().map((record) =>
+				[
+					`${name(record.id, record.label)}: ${record.status}`,
+					record.activity && `latest: ${record.activity}`,
+					record.file && `session file: ${record.file}`,
+					record.worktree && `worktree: ${record.worktree.path} (branch ${record.worktree.branch})`,
+				]
+					.filter(Boolean)
+					.join("; "),
+			),
+		].join("\n") || "No background commands or subagents in this session.";
+
+	pi.registerTool({
+		name: "task_stop",
+		label: "Task stop",
+		description: STOP_DESCRIPTION,
+		parameters: IdParams,
+		async execute(_toolCallId, params, signal, _onUpdate, toolCtx) {
+			hub.ctx = toolCtx;
+			const shell = shells.get(params.id);
+			if (shell) {
+				const settled = shells.stop(params.id, "parent");
+				if (!settled) return result(`${params.id} is not running (${shell.status}).`);
+				const unconfirmed = () => shells.unconfirmed(params.id);
+				signal?.addEventListener("abort", unconfirmed, { once: true });
+				const status = await settled;
+				signal?.removeEventListener("abort", unconfirmed);
+				if (status === "stopped") return result(`${params.id} stopped. Its output is in ${shell.file}.`);
+				return result(`${params.id} had already ended; its message arrives separately.`);
+			}
+			const settled = agents.stop(params.id, "parent");
+			if (!settled) return result(`${params.id} is not running (${agents.get(params.id)?.status}).`);
+			// If this call is aborted, its result never reaches the model, so the stop is reported instead.
+			const unconfirmed = () => agents.unconfirmed(params.id);
+			signal?.addEventListener("abort", unconfirmed, { once: true });
+			const status = await settled;
+			signal?.removeEventListener("abort", unconfirmed);
+			if (status === "stopped") return result(`${params.id} stopped. It may have changed files; agent_send can continue it.`);
+			return result(`${params.id} had already ${status === "done" ? "finished; its report" : "failed; the failure"} arrives as a message.`);
+		},
+	});
+
+	pi.registerTool({
+		name: "task_list",
+		label: "Task list",
+		description: LIST_DESCRIPTION,
+		parameters: Type.Object({}),
+		async execute() {
+			return result(listText());
+		},
+	});
+
+	pi.registerCommand("tasks", {
+		description: "List this session's background commands and subagents; /tasks stop <id> stops one",
+		handler: async (args, commandCtx) => {
+			const [verb, id] = args.trim().split(/\s+/);
+			if (verb === "stop" && id) {
+				try {
+					const stopping = shells.get(id) ? shells.stop(id, "user") : agents.stop(id, "user");
+					commandCtx.ui.notify(stopping ? `Stopping ${id}.` : `${id} is not running.`, "info");
+				} catch (error) {
+					commandCtx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+				}
+				return;
+			}
+			commandCtx.ui.notify(listText(), "info");
+		},
+	});
+}

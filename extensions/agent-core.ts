@@ -296,7 +296,7 @@ export class Agents {
 	private must(id: string): Live {
 		if (this.closed) throw new Error("This session is closing; subagents can no longer be started or messaged.");
 		const live = this.live.get(id);
-		if (!live) throw new Error(`No subagent ${id}. agent_list shows this session's subagents.`);
+		if (!live) throw new Error(`No subagent ${id}. task_list shows this session's subagents and background commands.`);
 		return live;
 	}
 
@@ -427,8 +427,6 @@ export class Agents {
 		}
 		this.persist(record);
 		if (text) {
-			const others = this.activeCount();
-			if (others) text += `\n\n${notes.others(others)}`;
 			try {
 				this.backend.notify({ key: `${record.id}:${record.runs}`, text });
 			} catch {}

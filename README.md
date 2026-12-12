@@ -2,17 +2,17 @@
 
 A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
 configuration, resource selection and (only when unavoidable) small patches. Each plugin is held
-to the context Claude Code and Codex spend on the same job: a session's first request is ~5.4k
+to the context Claude Code and Codex spend on the same job: a session's first request is ~3.9k
 tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
 |---|---|---|
 | Web search and fetch, through an inference hub | `pi-web-access` | `web_search`, `fetch_content`, `get_search_content` |
-| Subagents (like Claude Code's and Codex's: background, same harness, fork, worktree) | mypi (`extensions/agent.ts`) | `agent`, `agent_send`, `agent_stop`, `agent_list`, `/agents` |
+| Subagents (like Claude Code's and Codex's: background, same harness, fork, worktree) | mypi (`extensions/tasks.ts`, `agent.ts`) | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
 | Todo list (whole-list, like Codex and Claude Code) | mypi (`extensions/todo.ts`) | `todo_write` |
-| Background shell processes | `pi-background-tasks` | `bg_run`, `bg_status`, `bg_logs`, `bg_kill` |
+| Background shell commands (like Claude Code's: `run_in_background`, notified when they end) | mypi (`extensions/shell.ts`) | `bash` gains `run_in_background`; `task_stop`, `task_list`, `/tasks` shared with subagents |
 | Google Docs, Sheets, Slides | `pi-google-workspace` | MCP server `google` (deferred) |
-| Guard against forced `rm` (like Codex), plus one rule on irreversible actions | mypi (`extensions/command-guard.ts`) | none (checks `bash` and `bg_run` commands) |
+| Guard against forced `rm` (like Codex), plus one rule on irreversible actions | mypi (`extensions/command-guard.ts`) | none (checks `bash` commands, foreground or background) |
 
 ## Install or update
 
@@ -56,9 +56,6 @@ the parent's model and `agent` offers no model choice. Takes effect on the next 
 }
 ```
 
-Environment-only switches (pi-background-tasks) are defaulted by `extensions/env-defaults.ts`; a
-value you export yourself wins.
-
 ## Upgrading a plugin
 
 ```sh
@@ -73,12 +70,13 @@ Then commit and run `./install.sh`.
 
 ```sh
 npm test            # manifest, configuration, and an offline Pi session (contract)
-npm run test:live   # real web search, todo, guard, background task and subagents (uses your model;
+npm run test:live   # real web search, todo, guard, background commands and subagents (uses your model;
                     # MYPI_LIVE_MODEL=<id> picks another model of the same provider)
 ```
 
 ## Notes
 
-- `pi-background-tasks` writes task output to `.pi/tasks/` in the project directory.
+- Background command output goes next to the session file (`<session>.tasks/b1.log`), or under the
+  system temporary directory for a session without a file.
 - Patches, if any, live in `patches/` (patch-package), each linking the upstream change that
   would make it unnecessary.
