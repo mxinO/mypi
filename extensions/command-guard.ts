@@ -120,9 +120,13 @@ const isCommandFlag = (arg: string) => /^-[a-z]*c[a-z]*$/.test(arg);
 function readsScriptFromStdin(argv: string[]): boolean {
 	const { name, args } = unwrap(argv);
 	if (name === undefined || !SHELLS.has(name) || args.some(isCommandFlag)) return false;
-	const operand = args.findIndex((arg) => !arg.startsWith("-") || arg === "--");
-	const options = operand < 0 ? args : args.slice(0, operand);
-	return options.some((arg) => /^-[a-z]*s[a-z]*$/.test(arg)) || args.every((arg) => arg.startsWith("-"));
+	let i = 0;
+	while (i < args.length && /^[-+]./.test(args[i]) && args[i] !== "--") {
+		if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(args[i])) return true;
+		// -o/+o and -O/+O (also ending a bundle such as -euo), --rcfile and --init-file take a value.
+		i += /^[-+][a-zA-Z]*[oO]$/.test(args[i]) || args[i] === "--rcfile" || args[i] === "--init-file" ? 2 : 1;
+	}
+	return i >= args.length; // no script-file operand
 }
 
 /** Index of the first argument after a wrapper's options; `withValue` options take the next word. */
@@ -222,8 +226,8 @@ export function parseCommands(script: string): string[][] {
 			}
 			while (script[i + 1] === ">" || script[i + 1] === "<" || script[i + 1] === "&" || script[i + 1] === "|") i++;
 			skipNextWord = true;
-		} else if (c === "(" && script[i + 1] === "(" && word === null && script[closingParen(script, i + 2) + 1] === ")") {
-			i = closingParen(script, i + 2) + 1; // arithmetic (( ... )); `((cmd) )` is nested subshells
+		} else if (word === null && isArithmetic(script, i)) {
+			i = closingParen(script, i + 1); // arithmetic (( ... ))
 		} else if (c === "\n") {
 			endCommand();
 			for (const doc of pending.splice(0)) {
@@ -256,9 +260,17 @@ export function parseCommands(script: string): string[][] {
  */
 function substitution(script: string, open: number, substitute: (inner: string) => void, append: (text: string) => void): number {
 	const end = closingParen(script, open + 1);
-	if (script[open + 1] !== "(") substitute(script.slice(open + 1, end));
+	if (!isArithmetic(script, open)) substitute(script.slice(open + 1, end));
 	append(script.slice(open - 1, end + 1));
 	return end;
+}
+
+/**
+ * True when the `(` at `open` starts `((...))` arithmetic. Bash reads `((cmd) )`, with the inner
+ * `)` not directly followed by `)`, as nested subshells instead.
+ */
+function isArithmetic(script: string, open: number): boolean {
+	return script[open] === "(" && script[open + 1] === "(" && script[closingParen(script, open + 2) + 1] === ")";
 }
 
 /** Parses the `$(...)` and backtick substitutions in text that is otherwise not run, like an unquoted here-document. */
@@ -267,7 +279,7 @@ function substitutionsIn(text: string, substitute: (inner: string) => void): voi
 		if (text[i] === "\\") i++;
 		else if (text[i] === "$" && text[i + 1] === "(") {
 			const end = closingParen(text, i + 2);
-			if (text[i + 2] !== "(") substitute(text.slice(i + 2, end));
+			if (!isArithmetic(text, i + 1)) substitute(text.slice(i + 2, end));
 			i = end;
 		} else if (text[i] === "`") {
 			const end = closingBacktick(text, i + 1);

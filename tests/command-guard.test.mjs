@@ -88,6 +88,13 @@ test("forced rm the first review found unblocked is blocked", () => {
 		"nohup bash <<'EOF' &\nrm -rf /tmp/a\nEOF",
 		"if bash <<'EOF'\nrm -rf a\nEOF\nthen :; fi",
 		"bash -s -- arg <<'EOF'\nrm -rf a\nEOF",
+		"bash -euo pipefail <<'EOF'\nrm -rf build\nEOF",
+		"bash -o pipefail <<'EOF'\nrm -rf build\nEOF",
+		"bash -e -o pipefail -s <<'EOF'\nrm -rf b\nEOF",
+		"bash -O extglob <<'EOF'\nrm -rf b\nEOF",
+		"bash --rcfile /dev/null <<'EOF'\nrm -rf b\nEOF",
+		"echo $((cd a && rm -rf b) )",
+		"cat <<EOF\n$((cd a && rm -rf b) )\nEOF",
 	]) assert.equal(hasForcedRm(script), true, JSON.stringify(script));
 });
 
@@ -109,6 +116,8 @@ test("text that only mentions rm -rf is allowed", () => {
 		"command -v rm",
 		"# rm -rf x\necho ok",
 		"bash ./setup.sh <<'EOF'\nrm -f stale.log\nEOF",
+		"bash -euo pipefail ./setup.sh <<'EOF'\nrm -f stale.log\nEOF",
+		"echo $(( (1 + 2) * 3 ))",
 		"bash -c 'cat' <<'EOF'\nrm -rf x\nEOF",
 		"((count > 5)) && echo many",
 		"for ((i = 0; i < 3; i++)); do echo $i; done",
