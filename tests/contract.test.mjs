@@ -2,6 +2,7 @@
 // fails here until we decide to keep it, configure it away, or drop it.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { RULE } from "../extensions/command-guard.ts";
 import { makeAgentDir, probe, systemPrompt } from "./helpers/probe.mjs";
 
 const ACTIVE_TOOLS = [
@@ -38,4 +39,7 @@ test("todo_write adds nothing to the system prompt (its guidance is in the tool 
 });
 test("hidden tools are not in the system prompt", () => {
 	for (const name of ["bg_wait", "contact_supervisor", "subagent_supervisor"]) assert.doesNotMatch(prompt, new RegExp(`^- ${name}:`, "m"));
+});
+test("the destructive-command rule is in the system prompt", () => {
+	assert.ok(prompt.includes(`- ${RULE}`), "extensions/command-guard.ts adds its rule to <rules>");
 });

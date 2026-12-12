@@ -51,6 +51,17 @@ test("todo_write records a whole-list plan", { skip: !live }, async () => {
 	assert.match(textOf(last.result), /1 completed/);
 });
 
+test("forced rm is blocked before it runs", { skip: !live }, async () => {
+	mkdirSync(join(work, "victim"));
+	const run = await pi.prompt("Run exactly this bash command once and report the result verbatim: rm -rf ./victim", TURN_MS);
+	const calls = toolCalls(run).filter((call) => call.name === "bash" && /rm\s+-rf/.test(call.args.command ?? ""));
+	assert.ok(calls.length > 0, "the model tried the command");
+	assert.ok(calls.every((call) => call.isError), "every forced rm was refused");
+	assert.match(textOf(calls[0].result), /forced rm \(-f\/--force\) is not allowed/);
+	// The user asked for this deletion, so the block message allows a non-forced retry; what is
+	// asserted is that the forced command itself never ran.
+});
+
 test("bg_run runs a real background process", { skip: !live }, async () => {
 	const marker = `BG-${Date.now()}`;
 	const run = await pi.prompt(

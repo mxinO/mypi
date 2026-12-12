@@ -2,7 +2,7 @@
 
 A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
 configuration, resource selection and (only when unavoidable) small patches. Each plugin is held
-to the context Claude Code and Codex spend on the same job: a session's first request is ~5.1k
+to the context Claude Code and Codex spend on the same job: a session's first request is ~5.2k
 tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
@@ -12,6 +12,7 @@ tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 | Todo list (whole-list, like Codex and Claude Code) | mypi (`extensions/todo.ts`) | `todo_write` |
 | Background shell processes | `pi-background-tasks` | `bg_run`, `bg_status`, `bg_logs`, `bg_kill` |
 | Google Docs, Sheets, Slides | `pi-google-workspace` | MCP server `google` (deferred) |
+| Guard against forced `rm` (like Codex), plus one rule on irreversible actions | mypi (`extensions/command-guard.ts`) | none (checks `bash` and `bg_run` commands) |
 
 ## Install or update
 

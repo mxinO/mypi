@@ -63,7 +63,7 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi, plugins as shipped | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~1.5k | ~3.6k | ~5.1k |
+| mypi | ~1.6k | ~3.6k | ~5.2k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the subagent supervisor
 channel and its two tools (Claude Code's subagent tool has none), `bg_wait` (subagents run in the
@@ -86,6 +86,27 @@ A whole-list tool is ~40 lines on `pi.registerTool` alone, so owning it is cheap
   Several `in_progress` items are allowed "only while work runs concurrently" (background tasks).
 - The wording was drafted from the three references and reviewed independently by Claude Sonnet,
   Claude Fable, GPT (Codex) and Gemini (Pi); the live test runs it on Gemini, Claude and GPT.
+
+### The command guard is mypi's own
+
+Pi runs every tool call with the user's permissions and has no safety text. Claude Code and Codex,
+even in their most permissive modes, keep two layers, and `extensions/command-guard.ts` adds both:
+
+- **A code guard, ported from Codex** (`is_dangerous_command.rs`; Codex refuses it outright when
+  approvals are off). A `bash` or `bg_run` command that runs `rm` with `-f`/`--force` is blocked
+  before it runs, including inside pipes, `&&`, `if`/`for` bodies, `$(...)`, backticks, `bash -c`,
+  `sudo`, `env` and `trap`. It reads literal script text only: `rm -r`, `find -delete`, scripts and
+  `$cmd -rf` pass, as in Codex. It is a guard against accidents, not a sandbox. The popular Pi
+  permission plugin (`@gotgenes/pi-permission-system`, ~23k lines, 51 majors, dialogs that deny
+  in headless runs) is far larger than this one rule needs.
+- **One system-prompt rule** (~90 tokens), close to Claude Code's: deleting files the agent did not
+  create, discarding uncommitted changes and force-pushing only when the user asked for that
+  result; otherwise a reversible step or ask; look before deleting; cleaning up its own files is
+  fine. It does not mention the guard, so it never reads as a promise that dangerous commands are
+  caught, and the block message names no way around the block.
+
+Both texts were reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini. The unit
+tests port Codex's cases; the live test checks the block on Gemini, Claude and GPT.
 
 ## What is in v1
 

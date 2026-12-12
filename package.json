@@ -14,7 +14,7 @@
     "pi": "1.9.1"
   },
   "scripts": {
-    "test": "node --test tests/manifest.test.mjs tests/config.test.mjs tests/contract.test.mjs",
+    "test": "node --test tests/manifest.test.mjs tests/config.test.mjs tests/command-guard.test.mjs tests/contract.test.mjs",
     "upgrade": "node scripts/upgrade.mjs",
     "patch": "patch-package --error-on-fail --error-on-warn",
     "test:live": "MYPI_LIVE=1 node --test --test-concurrency=1 tests/live.test.mjs"
@@ -33,6 +33,7 @@
     "extensions": [
       "./extensions/env-defaults.ts",
       "./extensions/todo.ts",
+      "./extensions/command-guard.ts",
       "./node_modules/pi-web-access/dist/index.js",
       "./node_modules/pi-subagents/bundle/index.js",
       "./node_modules/pi-background-tasks/dist/extensions/background-tasks.js",
