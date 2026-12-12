@@ -28,5 +28,6 @@
   },
   "intercomBridge": {
     "mode": "off"
-  }
+  },
+  "asyncByDefault": false
 }

@@ -225,5 +225,10 @@ describe("applyConfig on an agent dir", () => {
 		assert.equal(webSearchPathFor({ PI_CODING_AGENT_DIR: "/a" }, home), "/a/web-search.json");
 		assert.equal(todoConfigPathFor({}, home), join(home, ".config", "rpiv-todo", "config.json"));
 		assert.equal(todoConfigPathFor({ XDG_CONFIG_HOME: "/x" }, home), "/x/rpiv-todo/config.json");
+		assert.equal(todoConfigPathFor({ XDG_CONFIG_HOME: "relative" }, home), join(home, ".config", "rpiv-todo", "config.json"), "relative XDG ignored");
+		assert.equal(todoConfigPathFor({ XDG_CONFIG_HOME: "~/xdg" }, home), join(home, "xdg", "rpiv-todo", "config.json"), "~ expanded");
+		mkdirSync(join(home, ".config", "rpiv-todo"), { recursive: true });
+		writeFileSync(join(home, ".config", "rpiv-todo", "config.json"), "{}");
+		assert.equal(todoConfigPathFor({ XDG_CONFIG_HOME: "/x" }, home), join(home, ".config", "rpiv-todo", "config.json"), "legacy file still read when the XDG one is absent");
 	});
 });

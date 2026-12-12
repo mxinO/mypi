@@ -16,23 +16,27 @@ KEEP_DAYS=7
 say() { printf 'mypi: %s\n' "$*"; }
 die() { printf 'mypi: %s\n' "$*" >&2; exit 1; }
 
-# The installed release's config script, or this checkout's once its dependencies are installed.
+# A config script to run: this checkout's (its templates are what an install would apply) when its
+# dependencies are installed, else the installed release's. Uninstall prefers the installed one.
 config_script() {
-	if [ -e "$CURRENT/scripts/apply-config.mjs" ]; then echo "$CURRENT/scripts/apply-config.mjs"
-	elif [ -d "$REPO/node_modules/proper-lockfile" ]; then echo "$REPO/scripts/apply-config.mjs"
+	local prefer="$1" checkout="$REPO/scripts/apply-config.mjs" installed="$CURRENT/scripts/apply-config.mjs"
+	local have_checkout=""; [ -d "$REPO/node_modules/proper-lockfile" ] && have_checkout=1
+	if [ "$prefer" = installed ] && [ -e "$installed" ]; then echo "$installed"
+	elif [ -n "$have_checkout" ]; then echo "$checkout"
+	elif [ -e "$installed" ]; then echo "$installed"
 	else die "nothing installed yet and no node_modules in $REPO (run npm ci there first)"; fi
 }
 
 case "${1:-}" in
 	--uninstall)
-		script="$(config_script)"
+		script="$(config_script installed)"
 		node "$script" --mypi "$CURRENT" --uninstall
 		rm -f "$CURRENT"
 		# Running Pi sessions still load from their release, so releases are left in place.
 		say "uninstalled; restart pi sessions to drop the plugins, then delete $MYPI_HOME"
 		exit 0 ;;
 	--dry-run)
-		script="$(config_script)"
+		script="$(config_script checkout)"
 		node "$script" --mypi "$CURRENT" --dry-run
 		exit 0 ;;
 	"") ;;
