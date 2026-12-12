@@ -1,9 +1,9 @@
 # mypi
 
 A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
-configuration, resource selection and (only when unavoidable) small patches. Each plugin is held to the
-context Claude Code and Codex spend on the same job: a session's first request is ~5.9k tokens,
-against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
+configuration, resource selection and (only when unavoidable) small patches. Each plugin is held
+to the context Claude Code and Codex spend on the same job: a session's first request is ~5.9k
+tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
 |---|---|---|
