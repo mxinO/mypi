@@ -22,9 +22,24 @@ export const REASON =
 // Codex's limit; a deeper chain of wrappers is treated as dangerous.
 const MAX_DEPTH = 8;
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
-// Words that can start a simple command without being the program it runs.
-const LEADING_WORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "command", "exec", "nohup"]);
+// Shell keywords that can come before the program a simple command runs.
+const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// Programs that run the command given in their remaining arguments, with their options that take a
+// value. `env`, `timeout`, `find` and the shells are handled separately below.
+const WRAPPERS: Record<string, string[]> = {
+	sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "-R", "--user", "--group", "--host", "--prompt", "--chdir"],
+	doas: ["-u", "-C"],
+	nice: ["-n", "--adjustment"],
+	nohup: [],
+	command: [],
+	builtin: [],
+	coproc: [],
+	exec: ["-a"],
+	time: ["-f", "-o", "--format", "--output"],
+	stdbuf: ["-i", "-o", "-e"],
+	xargs: ["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter", "--arg-file"],
+};
 
 /** True when a shell script runs `rm` with a force option anywhere it can be read literally. */
 export function hasForcedRm(script: string, depth = 0): boolean {
@@ -34,57 +49,97 @@ export function hasForcedRm(script: string, depth = 0): boolean {
 function isForcedRm(argv: string[], depth: number): boolean {
 	if (depth > MAX_DEPTH) return true;
 	let start = 0;
-	while (start < argv.length && (LEADING_WORDS.has(argv[start]) || ASSIGNMENT.test(argv[start]))) start++;
-	const words = argv.slice(start);
-	const name = words[0]?.split("/").pop();
-	const args = words.slice(1);
-	switch (name) {
-		case "rm":
-			return args.some((arg, i) => !args.slice(0, i).includes("--") && arg !== "--" &&
-				(arg === "--force" || (/^-[^-]/.test(arg) && arg.includes("f"))));
-		case "sudo":
-			return isForcedRm(args, depth + 1);
-		case "env": {
-			let i = 0;
-			while (i < args.length && (args[i] === "-i" || args[i] === "--ignore-environment" || ASSIGNMENT.test(args[i]))) i++;
-			if (args[i] === "--") i++;
-			return isForcedRm(args.slice(i), depth + 1);
-		}
-		case "trap": {
-			const action = args[0] === "--" ? args[1] : args[0];
-			return action !== undefined && !action.startsWith("-") && hasForcedRm(action, depth + 1);
-		}
-		default:
-			if (name && SHELLS.has(name)) {
-				const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
-				return flag >= 0 && args[flag + 1] !== undefined && hasForcedRm(args[flag + 1], depth + 1);
-			}
-			return false;
+	for (;;) {
+		if (argv[start] === "function") start += 2; // `function name { ...; }`
+		else if (KEYWORDS.has(argv[start]) || ASSIGNMENT.test(argv[start] ?? "")) start++;
+		else break;
 	}
+	const name = argv[start]?.split("/").pop();
+	const args = argv.slice(start + 1);
+	if (name === undefined) return false;
+	if (name === "rm") {
+		const end = args.indexOf("--");
+		return (end < 0 ? args : args.slice(0, end)).some((arg) =>
+			arg.startsWith("--") ? arg.length > 2 && "--force".startsWith(arg) : /^-.*f/.test(arg));
+	}
+	if (name in WRAPPERS) return isForcedRm(args.slice(afterOptions(args, WRAPPERS[name])), depth + 1);
+	if (name === "env") {
+		let i = 0;
+		for (; i < args.length && (args[i].startsWith("-") || ASSIGNMENT.test(args[i])); i++) {
+			if (args[i] === "--") { i++; break; }
+			if (args[i] === "-S" || args[i] === "--split-string") return hasForcedRm(args[i + 1] ?? "", depth + 1);
+			if (args[i].startsWith("--split-string=")) return hasForcedRm(args[i].slice(15), depth + 1);
+			if (args[i] === "-u" || args[i] === "-C" || args[i] === "--unset" || args[i] === "--chdir") i++;
+		}
+		return isForcedRm(args.slice(i), depth + 1);
+	}
+	if (name === "timeout") {
+		const i = afterOptions(args, ["-s", "-k", "--signal", "--kill-after"]);
+		return isForcedRm(args.slice(i + 1), depth + 1); // after the duration
+	}
+	if (name === "find") {
+		return args.some((arg, i) => {
+			if (!["-exec", "-execdir", "-ok", "-okdir"].includes(arg)) return false;
+			const rest = args.slice(i + 1);
+			const end = rest.findIndex((word) => word === ";" || word === "+");
+			return isForcedRm(end < 0 ? rest : rest.slice(0, end), depth + 1);
+		});
+	}
+	if (name === "trap") {
+		const action = args[0] === "--" ? args[1] : args[0];
+		return action !== undefined && !action.startsWith("-") && hasForcedRm(action, depth + 1);
+	}
+	if (SHELLS.has(name)) {
+		const flag = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
+		if (flag < 0) return false;
+		const script = args[flag + 1] === "--" ? args[flag + 2] : args[flag + 1];
+		return script !== undefined && hasForcedRm(script, depth + 1);
+	}
+	return false;
 }
 
+/** Index of the first argument after a wrapper's options; `withValue` options take the next word. */
+function afterOptions(args: string[], withValue: string[]): number {
+	let i = 0;
+	while (i < args.length && args[i].startsWith("-") && args[i] !== "-") {
+		if (args[i] === "--") return i + 1;
+		i += withValue.includes(args[i]) ? 2 : 1;
+	}
+	return i;
+}
+
+interface Heredoc { delimiter: string; tabs: boolean; quoted: boolean; owner: string[] }
+
 /**
- * Splits a script into simple commands of literal words. Quotes are removed; `$(...)` and
- * backticks, unquoted or in double quotes, are parsed as commands of their own. Redirection
- * targets, here-document bodies and comments are dropped. Unbalanced input is read as far as it goes.
+ * Splits a script into simple commands of literal words. Quotes are removed; `$(...)`, backticks
+ * and `<(...)`/`>(...)`, unquoted or in double quotes, are parsed as commands of their own, as are
+ * substitutions in an unquoted here-document and a here-document fed to a shell. Redirection
+ * targets, other here-document bodies, arithmetic and comments are dropped. Unbalanced input is
+ * read as far as it goes.
  */
 export function parseCommands(script: string): string[][] {
 	const commands: string[][] = [];
 	let argv: string[] = [];
 	let word: string | null = null;
+	let quoted = false; // the current word has quoted or escaped characters
 	let skipNextWord = false; // the word after a redirection operator is a file name
-	let heredoc: boolean | "tabs" = false; // that word is a here-document delimiter
-	const delimiters: { word: string; tabs: boolean }[] = [];
+	let heredoc: false | "plain" | "tabs" = false; // that word is a here-document delimiter
+	const pending: Heredoc[] = [];
+	const append = (text: string) => { word = (word ?? "") + text; };
 	const endWord = () => {
 		if (word !== null) {
-			if (heredoc) delimiters.push({ word, tabs: heredoc === "tabs" });
+			if (heredoc) pending.push({ delimiter: word, tabs: heredoc === "tabs", quoted, owner: argv });
 			else if (!skipNextWord) argv.push(word);
-			skipNextWord = heredoc = false;
+			skipNextWord = false;
+			heredoc = false;
 		}
 		word = null;
+		quoted = false;
 	};
 	const endCommand = () => {
 		endWord();
+		skipNextWord = false;
+		heredoc = false;
 		if (argv.length) commands.push(argv);
 		argv = [];
 	};
@@ -93,33 +148,33 @@ export function parseCommands(script: string): string[][] {
 	for (let i = 0; i < script.length; i++) {
 		const c = script[i];
 		if (c === "\\") {
-			if (script[i + 1] !== "\n") word = (word ?? "") + (script[i + 1] ?? "");
+			if (script[i + 1] !== "\n") { append(script[i + 1] ?? ""); quoted = true; }
 			i++;
 		} else if (c === "'") {
 			const end = script.indexOf("'", i + 1);
 			const stop = end < 0 ? script.length : end;
-			word = (word ?? "") + script.slice(i + 1, stop);
+			append(script.slice(i + 1, stop));
+			quoted = true;
 			i = stop;
+		} else if (c === "$" && script[i + 1] === "'") { // ANSI-C quoting, where \' does not end it
+			let text = "";
+			for (i += 2; i < script.length && script[i] !== "'"; i++) text += script[i] === "\\" ? script[++i] ?? "" : script[i];
+			append(text);
+			quoted = true;
 		} else if (c === '"') {
-			word = word ?? "";
+			append("");
+			quoted = true;
 			for (i++; i < script.length && script[i] !== '"'; i++) {
-				if (script[i] === "\\") word += script[++i] ?? "";
-				else if (script[i] === "$" && script[i + 1] === "(") {
-					const end = closingParen(script, i + 2);
-					substitute(script.slice(i + 2, end));
-					word += script.slice(i, end + 1);
-					i = end;
-				} else if (script[i] === "`") {
+				if (script[i] === "\\") append(script[++i] ?? "");
+				else if (script[i] === "$" && script[i + 1] === "(") i = substitution(script, i + 1, substitute, append);
+				else if (script[i] === "`") {
 					const end = closingBacktick(script, i + 1);
 					substitute(script.slice(i + 1, end));
 					i = end;
-				} else word += script[i];
+				} else append(script[i]);
 			}
 		} else if (c === "$" && script[i + 1] === "(") {
-			const end = closingParen(script, i + 2);
-			substitute(script.slice(i + 2, end));
-			word = (word ?? "") + script.slice(i, end + 1);
-			i = end;
+			i = substitution(script, i + 1, substitute, append);
 		} else if (c === "`") {
 			const end = closingBacktick(script, i + 1);
 			substitute(script.slice(i + 1, end));
@@ -128,39 +183,75 @@ export function parseCommands(script: string): string[][] {
 			while (i + 1 < script.length && script[i + 1] !== "\n") i++;
 		} else if (c === " " || c === "\t") {
 			endWord();
+		} else if ((c === "<" || c === ">") && script[i + 1] === "(") { // process substitution
+			i = substitution(script, i + 1, substitute, append);
 		} else if (c === ">" || c === "<") {
 			if (word !== null && /^\d+$/.test(word)) word = null; // a file descriptor, as in 2>&1
 			endWord();
 			if (c === "<" && script[i + 1] === "<" && script[i + 2] !== "<") {
 				i++;
-				heredoc = script[i + 1] === "-" ? "tabs" : true;
+				heredoc = script[i + 1] === "-" ? "tabs" : "plain";
 				if (heredoc === "tabs") i++;
 			}
 			while (script[i + 1] === ">" || script[i + 1] === "<" || script[i + 1] === "&" || script[i + 1] === "|") i++;
 			skipNextWord = true;
+		} else if (c === "(" && script[i + 1] === "(" && word === null) { // arithmetic (( ... ))
+			i = closingParen(script, i + 1);
 		} else if (c === "\n") {
 			endCommand();
-			// Skip each pending here-document body, up to its delimiter line.
-			for (const { word: delimiter, tabs } of delimiters.splice(0)) {
+			for (const doc of pending.splice(0)) {
+				const lines: string[] = [];
 				while (i < script.length) {
 					const next = script.indexOf("\n", i + 1);
 					const end = next < 0 ? script.length : next;
 					const line = script.slice(i + 1, end);
 					i = end;
-					if ((tabs ? line.replace(/^\t+/, "") : line) === delimiter) break;
+					if ((doc.tabs ? line.replace(/^\t+/, "") : line) === doc.delimiter) break;
+					lines.push(line);
 				}
+				const body = lines.join("\n");
+				const program = doc.owner.find((w) => !ASSIGNMENT.test(w))?.split("/").pop();
+				if (program && SHELLS.has(program) && !doc.owner.some((w) => /^-[a-z]*c[a-z]*$/.test(w))) substitute(body);
+				else if (!doc.quoted) substitutionsIn(body, substitute);
 			}
 		} else if (";&|()".includes(c)) {
 			endCommand();
 		} else {
-			word = (word ?? "") + c;
+			append(c);
 		}
 	}
 	endCommand();
 	return commands;
 }
 
-/** Index of the `)` closing a `$(` whose body starts at `from`, skipping quoted text. */
+/**
+ * Reads the `(...)` opening at `open` (after `$`, `<` or `>`): parses it as commands, appends its
+ * text to the current word, and returns the index of the closing `)`. `$((...))` is arithmetic.
+ */
+function substitution(script: string, open: number, substitute: (inner: string) => void, append: (text: string) => void): number {
+	const end = closingParen(script, open + 1);
+	if (script[open + 1] !== "(") substitute(script.slice(open + 1, end));
+	append(script.slice(open - 1, end + 1));
+	return end;
+}
+
+/** Parses the `$(...)` and backtick substitutions in text that is otherwise not run, like an unquoted here-document. */
+function substitutionsIn(text: string, substitute: (inner: string) => void): void {
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === "\\") i++;
+		else if (text[i] === "$" && text[i + 1] === "(") {
+			const end = closingParen(text, i + 2);
+			if (text[i + 2] !== "(") substitute(text.slice(i + 2, end));
+			i = end;
+		} else if (text[i] === "`") {
+			const end = closingBacktick(text, i + 1);
+			substitute(text.slice(i + 1, end));
+			i = end;
+		}
+	}
+}
+
+/** Index of the `)` closing a `(` whose body starts at `from`, skipping quoted text. */
 function closingParen(script: string, from: number): number {
 	let depth = 1;
 	for (let i = from; i < script.length; i++) {

@@ -48,6 +48,61 @@ test("forced rm in other places a shell runs it is blocked", () => {
 	]) assert.equal(hasForcedRm(script), true, JSON.stringify(script));
 });
 
+test("forced rm the first review found unblocked is blocked", () => {
+	for (const script of [
+		"cat <(rm -rf /tmp/x)",
+		"diff <(ls) >(rm -rf x)",
+		"(( n = x << 2 ))\nrm -rf /tmp/a",
+		"echo $'it\\'s' && rm -rf x",
+		"cat <<EOF\n$(rm -rf x)\nEOF",
+		"cat <<EOF\n`rm -rf x`\nEOF",
+		"bash <<'EOF'\nrm -rf /tmp/a\nEOF",
+		"sh -s <<-EOF\n\trm -rf /tmp/a\n\tEOF",
+		"sudo -n rm -rf x",
+		"sudo -u root rm -rf x",
+		"sudo -- rm -rf x",
+		"env -u HOME rm -rf x",
+		"env -S 'rm -rf x'",
+		"bash -c -- 'rm -rf x'",
+		"command -- rm -rf x",
+		"time -p rm -rf x",
+		"exec -a n rm -rf x",
+		"coproc rm -rf x",
+		"builtin command rm -rf x",
+		"function f { rm -rf x; }; f",
+		"f() { rm -rf x; }; f",
+		"rm -r --fo x",
+		"ls | xargs rm -rf",
+		"xargs -0 -n 1 rm -f < list",
+		"find . -name '*.o' -exec rm -f {} +",
+		"find build -type d -execdir rm -rf {} \;",
+		"timeout 5 rm -rf x",
+		"timeout -s KILL 5 rm -rf x",
+		"nice -n 5 rm -rf x",
+		"doas rm -rf x",
+	]) assert.equal(hasForcedRm(script), true, JSON.stringify(script));
+});
+
+test("text that only mentions rm -rf is allowed", () => {
+	for (const script of [
+		"git commit -m \"$(cat <<'EOF'\nDrop the rm -rf (it's unsafe)\nEOF\n)\"",
+		"cat > clean.sh <<'EOF'\nrm -rf build\nEOF",
+		"cat <<EOF > notes.md\nrun rm -rf build to reset\nEOF",
+		"python - <<'EOF'\nprint('rm -rf x')\nEOF",
+		"read -d '' X <<'EOF'\nrm -rf x\nEOF",
+		"awk '{ print $1 }' f | sed 's/(/[/'",
+		"echo $'a\\nb'",
+		"[[ $a < $b ]] && echo less",
+		"echo $((1 << 2))",
+		"rm -I x",
+		"rm -r x",
+		"find . -name '*.o' -exec rm {} +",
+		"ls | xargs rm",
+		"command -v rm",
+		"# rm -rf x\necho ok",
+	]) assert.equal(hasForcedRm(script), false, JSON.stringify(script));
+});
+
 test("non-forced or non-literal rm is allowed (codex)", () => {
 	for (const script of [
 		"rm -r /tmp/example",
