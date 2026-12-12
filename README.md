@@ -2,14 +2,14 @@
 
 A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
 configuration, resource selection and (only when unavoidable) small patches. Each plugin is held
-to the context Claude Code and Codex spend on the same job: a session's first request is ~5.9k
+to the context Claude Code and Codex spend on the same job: a session's first request is ~5.1k
 tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
 |---|---|---|
 | Web search and fetch, through an inference hub | `pi-web-access` | `web_search`, `fetch_content`, `get_search_content` |
 | Subagents (one general `delegate` agent) | `pi-subagents` | `subagent` |
-| Todo list | `@juicesharp/rpiv-todo` | `todo` |
+| Todo list (whole-list, like Codex and Claude Code) | mypi (`extensions/todo.ts`) | `todo_write` |
 | Background shell processes | `pi-background-tasks` | `bg_run`, `bg_status`, `bg_logs`, `bg_kill` |
 | Google Docs, Sheets, Slides | `pi-google-workspace` | MCP server `google` (deferred) |
 
@@ -61,7 +61,8 @@ Then commit and run `./install.sh`.
 
 ```sh
 npm test            # manifest, configuration, and an offline Pi session (contract)
-npm run test:live   # one real web search, todo, background task and subagent (uses your model)
+npm run test:live   # one real web search, todo, background task and subagent (uses your model;
+                    # MYPI_LIVE_MODEL=<id> picks another model of the same provider)
 ```
 
 ## Notes

@@ -128,11 +128,11 @@ describe("applyConfig on an agent dir", () => {
 	});
 
 	test("standalone installs of bundled plugins are superseded, others kept", () => {
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-web-access@0.40.0", { source: "npm:@juicesharp/rpiv-todo" }, "npm:pi-unrelated", "git:github.com/x/y"] }));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-web-access@0.40.0", { source: "npm:pi-subagents" }, "npm:pi-unrelated", "git:github.com/x/y"] }));
 		applyConfig({ mypiPath: mypi, env });
 		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-unrelated", "git:github.com/x/y", mypi]);
 		applyConfig({ mypiPath: mypi, env, uninstall: true });
-		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-web-access@0.40.0", { source: "npm:@juicesharp/rpiv-todo" }, "npm:pi-unrelated", "git:github.com/x/y"]);
+		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-web-access@0.40.0", { source: "npm:pi-subagents" }, "npm:pi-unrelated", "git:github.com/x/y"]);
 	});
 
 	test("a new mypi path replaces the old entry", () => {
@@ -195,9 +195,9 @@ describe("applyConfig on an agent dir", () => {
 	});
 
 	test("only packages the manifest loads are superseded", () => {
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:@juicesharp/rpiv-i18n"] }));
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-intercom"] }));
 		applyConfig({ mypiPath: mypi, env });
-		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:@juicesharp/rpiv-i18n", mypi]);
+		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-intercom", mypi]);
 	});
 
 	test("waits for Pi's settings lock and gives up if it is never released", () => {

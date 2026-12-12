@@ -20,8 +20,6 @@
     "test:live": "MYPI_LIVE=1 node --test --test-concurrency=1 tests/live.test.mjs"
   },
   "dependencies": {
-    "@juicesharp/rpiv-i18n": "2.16.0",
-    "@juicesharp/rpiv-todo": "2.16.0",
     "pi-background-tasks": "2.6.10",
     "pi-google-workspace": "git+ssh://git@github.com/mxinO/pi-google-workspace.git#aa7b8204e17429a7b3a66d3d081bd1f878e2c8b9",
     "pi-subagents": "0.90.0",
@@ -34,12 +32,12 @@
   "pi": {
     "extensions": [
       "./extensions/env-defaults.ts",
+      "./extensions/todo.ts",
       "./node_modules/pi-web-access/dist/index.js",
       "./node_modules/pi-subagents/bundle/index.js",
-      "./node_modules/@juicesharp/rpiv-todo/index.ts",
       "./node_modules/pi-background-tasks/dist/extensions/background-tasks.js",
       "./node_modules/pi-google-workspace/extension.ts",
-      "./extensions/tool-trim.ts"
+      "./extensions/tool-filter.ts"
     ],
     "skills": [],
     "prompts": []

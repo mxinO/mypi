@@ -39,14 +39,16 @@ test("web_search answers through an inference hub with sources", { skip: !live }
 	assert.match(result, /https?:\/\/\S*nodejs\.org/, "result carries a source URL");
 });
 
-test("todo keeps state across calls", { skip: !live }, async () => {
-	await pi.prompt("Use the todo tool to create exactly two todos, 'alpha' and 'beta', then mark 'alpha' completed. Reply 'done'.", TURN_MS);
-	const run = await pi.prompt("Use the todo tool to list all todos. Reply with each todo and its status.", TURN_MS);
-	const lists = toolCalls(run).filter((call) => call.name === "todo");
-	assert.ok(lists.length > 0, "todo was called to list");
-	const listing = textOf(lists.at(-1).result);
-	assert.match(listing, /alpha[\s\S]*completed|completed[\s\S]*alpha/i, listing);
-	assert.match(listing, /beta/, listing);
+test("todo_write records a whole-list plan", { skip: !live }, async () => {
+	const run = await pi.prompt("Plan two steps, 'alpha' and 'beta', with todo_write. Then mark 'alpha' completed. Do no other work. Reply 'done'.", TURN_MS);
+	const writes = toolCalls(run).filter((call) => call.name === "todo_write");
+	assert.ok(writes.length >= 2, "todo_write was called to plan and to update");
+	const last = writes.at(-1);
+	assert.equal(last.isError, false, textOf(last.result));
+	const status = Object.fromEntries(last.args.todos.map((todo) => [todo.content.toLowerCase(), todo.status]));
+	assert.equal(status.alpha, "completed", JSON.stringify(last.args));
+	assert.notEqual(status.beta, "completed", "the last call still carries beta: the list was sent whole");
+	assert.match(textOf(last.result), /1 completed/);
 });
 
 test("bg_run runs a real background process", { skip: !live }, async () => {
