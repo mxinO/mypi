@@ -1,11 +1,11 @@
-// Pure helpers of extensions/agent.ts, kept free of Pi imports so tests can load them directly.
+// Pure helpers of the subagent extension, kept free of Pi imports so tests can load them directly.
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * Runs at most `limit` tasks at once. A freed slot passes straight to the oldest waiter, and a task
- * whose signal is or becomes aborted before it gets a slot is dropped.
+ * Lets at most `limit` holders run at once. A freed slot passes straight to the oldest waiter, and a
+ * waiter whose signal is or becomes aborted is dropped (`acquire` resolves false).
  */
 export function slots(limit: number) {
 	let running = 0;
@@ -35,14 +35,7 @@ export function slots(limit: number) {
 			next();
 		} else running--;
 	};
-	return async <T>(signal: AbortSignal | undefined, run: () => Promise<T>, dropped: () => T): Promise<T> => {
-		if (!(await acquire(signal))) return dropped();
-		try {
-			return await run();
-		} finally {
-			release();
-		}
-	};
+	return { acquire, release };
 }
 
 // Pi's isLocalPath (utils/paths.js): these prefixes name package sources or URLs, not files.
@@ -58,3 +51,112 @@ export function cliPath(value: string, cwd = process.cwd(), home = homedir()): s
 	else if (path.startsWith("file://")) path = fileURLToPath(path);
 	return resolve(cwd, path);
 }
+
+/** The custom message type of notifications and the custom entry type of registry records. */
+export const KIND = "mypi-agent";
+
+/**
+ * The conversation a forked child starts from: the parent's context up to, not including, the
+ * assistant message that holds the `agent` call, without subagent notifications (they are about the
+ * parent's children), and with summaries turned into plain context messages a session can store.
+ */
+export function forkSeed(messages: any[], toolCallId: string): any[] {
+	const holder = messages.findLastIndex(
+		(message) => message.role === "assistant" && message.content?.some?.((part: any) => part.type === "toolCall" && part.id === toolCallId),
+	);
+	const kept = holder === -1 ? messages : messages.slice(0, holder);
+	return kept
+		.filter((message) => !(message.role === "custom" && message.customType === KIND))
+		.map((message) =>
+			message.role === "compactionSummary" || message.role === "branchSummary"
+				? { role: "custom", customType: "mypi-agent-summary", content: message.summary, display: false, timestamp: message.timestamp }
+				: message,
+		);
+}
+
+/**
+ * Drops repeated subagent notifications (a re-sent one can meet its original in the same context).
+ * The latest copy is kept, so a context never loses its trailing message.
+ */
+export function dedupe(messages: any[]): any[] | undefined {
+	const keyOf = (message: any) => (message.role === "custom" && message.customType === KIND ? message.details?.key : undefined);
+	const last = new Map<string, number>();
+	messages.forEach((message, index) => {
+		const key = keyOf(message);
+		if (key !== undefined) last.set(key, index);
+	});
+	const kept = messages.filter((message, index) => {
+		const key = keyOf(message);
+		return key === undefined || last.get(key) === index;
+	});
+	return kept.length === messages.length ? undefined : kept;
+}
+
+/**
+ * Whether a worktree holds no work: `git status --porcelain` shows nothing but untracked files under
+ * `.pi/tasks/` (pi-background-tasks output). Tracked files under `.pi/` count as work.
+ */
+export function worktreeClean(porcelain: string): boolean {
+	return porcelain
+		.split("\n")
+		.filter(Boolean)
+		.every((line) => line.startsWith("?? ") && line.slice(3).replace(/^"/, "").startsWith(".pi/tasks/"));
+}
+
+export const REPORT_LIMIT = 20_000;
+
+/** The report, cut to REPORT_LIMIT characters with a pointer to the rest. */
+export function cut(report: string, file: string | undefined): string {
+	if (report.length <= REPORT_LIMIT) return report;
+	const rest = file ? `the full transcript is ${file}` : "ask it with agent_send for the rest";
+	return `${report.slice(0, REPORT_LIMIT)}\n\n[Report cut at ${REPORT_LIMIT} characters; ${rest}.]`;
+}
+
+/**
+ * A forked child's first message. Its history ends with the other agent's conversation, often a request
+ * to start this very subagent, so the task is marked as its own.
+ */
+export const forkTask = (task: string) =>
+	`[The conversation above is another agent's, kept for context. You are its subagent: any request above to use subagents is already fulfilled by you. Do only the task below, yourself; you cannot start subagents.]\n\n${task}`;
+
+export interface SubagentModel {
+	id: string;
+	note?: string;
+}
+
+/**
+ * The models a subagent may be started on, from `subagents.models` in Pi's settings: ids or
+ * `{ id, note }`. Anything else is ignored. Empty means children use the parent's model.
+ */
+export function subagentModels(settings: any): SubagentModel[] {
+	const list = settings?.subagents?.models;
+	if (!Array.isArray(list)) return [];
+	const models: SubagentModel[] = [];
+	for (const entry of list) {
+		const model = typeof entry === "string" ? { id: entry } : entry;
+		const id = typeof model?.id === "string" ? model.id.trim() : "";
+		if (!id || models.some((each) => each.id === id)) continue;
+		models.push(typeof model.note === "string" && model.note.trim() ? { id, note: model.note.trim() } : { id });
+	}
+	return models;
+}
+
+export const name = (id: string, label: string) => `${id} (${label})`;
+
+// Notification texts. Reviewed by four models from different families; change them with the same care.
+export const notes = {
+	finished: (who: string, report: string) =>
+		`[Subagent ${who} finished. Its report follows; it is not a message from the user.]\n\n${report || "(The subagent ended without a report. It may have changed files.)"}`,
+	failed: (who: string, error: string) => `[Subagent ${who} failed: ${error}. It may have changed files; agent_send can continue it.]`,
+	stoppedByUser: (who: string) => `[Subagent ${who} was stopped by the user. It may have changed files. Continue it only if the user asks.]`,
+	stopped: (who: string) => `[Subagent ${who} was stopped. It may have changed files; agent_send can continue it.]`,
+	idle: (who: string, minutes: number) =>
+		`[Subagent ${who} has had no model output or tool activity for ${minutes} minutes (still running). To intervene, use agent_send with interrupt, or agent_stop.]`,
+	longTool: (who: string, tool: string, minutes: number) =>
+		`[Subagent ${who} has been running ${tool} for ${minutes} minutes (still running). To intervene, use agent_send with interrupt, or agent_stop.]`,
+	kept: (path: string, branch: string) =>
+		`Its changes are in worktree ${path} on branch ${branch}, not merged; remove them only if the user asks.`,
+	others: (count: number) => `${count} other subagent${count === 1 ? " is" : "s are"} still running.`,
+	restart: (whos: string[]) =>
+		`[Subagent${whos.length === 1 ? "" : "s"} ${whos.join(", ")} ${whos.length === 1 ? "was" : "were"} stopped when this session restarted and may have changed files. agent_send can continue ${whos.length === 1 ? "it" : "them"} if the user still wants that work.]`,
+};

@@ -14,7 +14,7 @@
     "pi": "1.9.1"
   },
   "scripts": {
-    "test": "node --test tests/manifest.test.mjs tests/config.test.mjs tests/command-guard.test.mjs tests/agent-helpers.test.mjs tests/contract.test.mjs",
+    "test": "node --test tests/manifest.test.mjs tests/config.test.mjs tests/command-guard.test.mjs tests/agent-helpers.test.mjs tests/agent-core.test.mjs tests/contract.test.mjs",
     "upgrade": "node scripts/upgrade.mjs",
     "patch": "patch-package --error-on-fail --error-on-warn",
     "test:live": "MYPI_LIVE=1 node --test --test-concurrency=1 tests/live.test.mjs"

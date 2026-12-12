@@ -1,6 +1,8 @@
 // What a Pi session with mypi exposes. An upstream release that adds or renames a tool or command
 // fails here until we decide to keep it, configure it away, or drop it.
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { RULE } from "../extensions/command-guard.ts";
 import { makeAgentDir, probe, systemPrompt } from "./helpers/probe.mjs";
@@ -10,7 +12,7 @@ const ACTIVE_TOOLS = [
 	// pi-web-access (source_check off in its config)
 	"fetch_content", "get_search_content", "web_search",
 	// extensions/agent.ts
-	"agent",
+	"agent", "agent_list", "agent_send", "agent_stop",
 	// extensions/todo.ts
 	"todo_write",
 	// pi-background-tasks (PI_BG_FEATURES=process)
@@ -18,6 +20,7 @@ const ACTIVE_TOOLS = [
 ];
 const INACTIVE_TOOLS = ["find", "grep", "ls", "powershell", "web_enable"];
 const COMMANDS = [
+	"agents", // extensions/agent.ts
 	"bg", "bg-clear", "bg-tasks", "bg-update", "jobs", "kill", "logs", "tasks", // pi-background-tasks
 ];
 
@@ -39,4 +42,23 @@ test("todo_write adds nothing to the system prompt (its guidance is in the tool 
 });
 test("the destructive-command rule is in the system prompt", () => {
 	assert.ok(prompt.includes(`- ${RULE}`), "extensions/command-guard.ts adds its rule to <rules>");
+});
+test("agent offers no model choice unless settings list the subagent models", () => {
+	assert.equal(loaded.agent.properties.model, undefined);
+	assert.ok(loaded.agent.properties.thinking, "thinking is still offered");
+});
+test("agent's model is an enum of the configured subagent models, notes included", async () => {
+	const own = makeAgentDir();
+	try {
+		const path = join(own.agentDir, "settings.json");
+		const settings = JSON.parse(readFileSync(path, "utf8"));
+		settings.subagents = { models: ["p/fast", { id: "p/strong", note: "careful reviews" }, { note: "no id" }, "p/fast"] };
+		writeFileSync(path, JSON.stringify(settings));
+		const { agent: params, active } = await probe(own);
+		assert.ok(active.includes("agent"), "agent stays active after re-registration");
+		assert.deepEqual(params.properties.model.enum, ["p/fast", "p/strong"]);
+		assert.match(params.properties.model.description, /Set it only when the user, AGENTS\.md or a skill asks for another model: .* Choices: p\/fast; p\/strong \(careful reviews\)\.$/);
+	} finally {
+		own.cleanup();
+	}
 });

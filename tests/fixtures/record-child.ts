@@ -13,7 +13,7 @@ export default function (pi: ExtensionAPI) {
 		if (out) appendFileSync(out, JSON.stringify({ child, at: Date.now(), ...entry }) + "\n");
 	};
 	// At agent_start, after every extension has changed the prompt.
-	pi.on("agent_start", (_event, ctx) => record({ type: "prompt", systemPrompt: ctx.getSystemPrompt() }));
+	pi.on("agent_start", (_event, ctx) => record({ type: "prompt", systemPrompt: ctx.getSystemPrompt(), model: ctx.model && `${ctx.model.provider}/${ctx.model.id}` }));
 	pi.on("agent_end", () => record({ type: "end" }));
 	// tool_execution_* rather than tool_result: a call blocked by a tool_call handler has no tool_result.
 	const args = new Map<string, any>();

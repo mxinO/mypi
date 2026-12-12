@@ -1,4 +1,5 @@
-// Test-only extension: writes the loaded tools and commands to $MYPI_PROBE_OUT once the session starts.
+// Test-only extension: writes the loaded tools and commands (and the `agent` parameters) to
+// $MYPI_PROBE_OUT once the session starts. Load it after mypi, so it sees mypi's session_start changes.
 import { writeFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -9,6 +10,7 @@ export default function (pi: ExtensionAPI) {
 		const tools = pi.getAllTools().map((tool) => tool.name).sort();
 		const active = [...pi.getActiveTools()].sort();
 		const commands = pi.getCommands().map((command) => command.name).sort();
-		writeFileSync(out, JSON.stringify({ tools, active, commands }, null, 2));
+		const agent = pi.getAllTools().find((tool) => tool.name === "agent")?.parameters;
+		writeFileSync(out, JSON.stringify({ tools, active, commands, agent }, null, 2));
 	});
 }

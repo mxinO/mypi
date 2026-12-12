@@ -2,13 +2,13 @@
 
 A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
 configuration, resource selection and (only when unavoidable) small patches. Each plugin is held
-to the context Claude Code and Codex spend on the same job: a session's first request is ~4.7k
+to the context Claude Code and Codex spend on the same job: a session's first request is ~5.4k
 tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
 |---|---|---|
 | Web search and fetch, through an inference hub | `pi-web-access` | `web_search`, `fetch_content`, `get_search_content` |
-| Subagents (like Claude Code's and Codex's: same harness, in-process, parallel) | mypi (`extensions/agent.ts`) | `agent` |
+| Subagents (like Claude Code's and Codex's: background, same harness, fork, worktree) | mypi (`extensions/agent.ts`) | `agent`, `agent_send`, `agent_stop`, `agent_list`, `/agents` |
 | Todo list (whole-list, like Codex and Claude Code) | mypi (`extensions/todo.ts`) | `todo_write` |
 | Background shell processes | `pi-background-tasks` | `bg_run`, `bg_status`, `bg_logs`, `bg_kill` |
 | Google Docs, Sheets, Slides | `pi-google-workspace` | MCP server `google` (deferred) |
@@ -42,6 +42,19 @@ backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
 - `mcp.json`: the `google` server's command, arguments and description (`exposure` only if unset).
 
 Managed values are re-applied on every install: change them in `config/` and reinstall.
+
+Subagent models are yours to set: list the models a subagent may run on in `settings.json` (or a
+project's `.pi/settings.json`), with an optional note the model sees. Without a list, subagents use
+the parent's model and `agent` offers no model choice. Takes effect on the next start or `/reload`.
+
+```json
+"subagents": {
+  "models": [
+    { "id": "anthropic/claude-sonnet-5-5", "note": "strong coder" },
+    "openai/gpt-6.2"
+  ]
+}
+```
 
 Environment-only switches (pi-background-tasks) are defaulted by `extensions/env-defaults.ts`; a
 value you export yourself wins.
