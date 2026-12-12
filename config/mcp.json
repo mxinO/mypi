@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "google": {
+      "command": "node",
+      "args": [
+        "${MYPI}/node_modules/pi-google-workspace/server.mjs"
+      ],
+      "description": "Search, read, create and edit Google Docs, Sheets and Slides, and their comments.",
+      "exposure": {
+        "$default": "deferred"
+      }
+    }
+  }
+}
