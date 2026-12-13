@@ -388,7 +388,7 @@ test("a foreground command that runs long moves to the background", { skip: !liv
 		const call = toolCalls(run).find((each) => each.name === "bash" && /sleep 12/.test(each.args.command ?? ""));
 		assert.ok(call, "the command ran");
 		assert.ok(!call.args.run_in_background, "in the foreground");
-		assert.match(textOf(call.result), /^\[Still running after 10 minutes, so it was moved to the background as b\d+;/);
+		assert.match(textOf(call.result), /^\[Still running after 2 minutes, so it was moved to the background as b\d+;/);
 		const { texts, reply } = await reports(target, start);
 		assert.match(texts[0], /exited with code 0\. Its output is in \S+; read it if you need anything it printed\.\]$/);
 		assert.match(reply, /LOON/);

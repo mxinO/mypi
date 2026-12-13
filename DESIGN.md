@@ -186,7 +186,7 @@ and `/tasks`.
 | | Claude Code | Codex | mypi |
 |---|---|---|---|
 | Start | `Bash` `run_in_background` | `exec_command` yields a session id | `bash` `run_in_background` |
-| Foreground runs long | moved to the background | yields after `yield_time_ms` | moved to the background after 10 minutes (no `timeout` given) |
+| Foreground runs long | moved to the background at its timeout (2 minutes by default) | yields after `yield_time_ms` | moved to the background after 2 minutes (no `timeout` given) |
 | Result | a notification starts a turn | poll `write_stdin` | a notification starts a turn (confirmed delivery); a failure's includes its last lines |
 | Output | an output file | `write_stdin` | an output file, read with `read` |
 | Stop, list | `TaskStop`, `/tasks` | TUI | `task_stop`, `task_list`, `/tasks` |
@@ -196,7 +196,7 @@ and `/tasks`.
   settings' `shellPath` and `shellCommandPrefix` and shell operations that wrap Pi's own, so the
   prefix, session environment (`PI_SESSION_ID`…), truncation and rendering are Pi's. A background
   call starts the real command with its own abort controller and returns at once. A foreground call
-  without `timeout` still running after 10 minutes is registered as a background command (its
+  without `timeout` still running after 2 minutes is registered as a background command (its
   output so far, up to 1 MB, is written first), detached from Esc, and returned early.
 - **Every end is reported once** (`extensions/shell-core.ts`, Pi-free and unit-tested): exit code,
   timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message
@@ -219,7 +219,7 @@ and `/tasks`.
 - The model-facing text was reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini.
   The live tests check a notification starting a turn with the output file, the guard on a
   background command, `task_stop` killing the process, a notification surviving Esc and
-  `clear_queue`, print mode (waiting, and a left-over server stopped), the 10-minute move (shortened
+  `clear_queue`, print mode (waiting, and a left-over server stopped), the 2-minute move (shortened
   by `MYPI_TEST_MOVE_SECONDS`), and a restart notice.
 
 ### Goals are mypi's own

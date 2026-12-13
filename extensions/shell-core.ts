@@ -40,7 +40,7 @@ export interface ShellBackend {
 }
 
 /** A foreground command still running after this long moves to the background (shell.ts). */
-export const MOVE_MINUTES = 10;
+export const MOVE_MINUTES = 2;
 
 // The text added to Pi's bash description. Reviewed by four models from different families; change it
 // with the same care.
