@@ -16,6 +16,10 @@ const SHELL_TOOLS = new Set(["bash"]);
 export const RULE =
 	"Deleting files you did not create in this task, discarding uncommitted changes (git reset --hard, git checkout --, git clean) and force-pushing can destroy work that cannot be recovered. Do these only when the user asked for that result; otherwise prefer a reversible step (move aside, stash, new commit) or ask. Look at what a path contains before deleting it. Cleaning up files you created in this task is fine, unless someone else has since changed them.";
 
+// Close to Codex's and Claude Code's git rules. Not yet reviewed by other model families.
+export const GIT_RULE =
+	"Commit, amend, create branches or push only when the user asks. Changes you did not make are someone else's work: do not revert or overwrite them unless the user asks. Do not change git config or skip hooks (--no-verify) unless the user asks.";
+
 export const REASON =
 	"Blocked: forced rm (-f/--force) is not allowed. Unless the user asked for this exact deletion, do not delete these targets another way (another command, tool or script); move them aside or ask the user.";
 
@@ -321,6 +325,6 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", (event) => {
 		const rules = event.systemPromptOptions.promptGuidelines;
-		if (!rules.includes(RULE)) rules.push(RULE);
+		for (const rule of [RULE, GIT_RULE]) if (!rules.includes(rule)) rules.push(rule);
 	});
 }
