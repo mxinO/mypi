@@ -279,7 +279,7 @@ export default function (pi: ExtensionAPI) {
 		parameters: IdParams,
 		async execute(_toolCallId, params, signal, _onUpdate, toolCtx) {
 			hub.ctx = toolCtx;
-			const removed = schedules.remove(params.id);
+			const removed = schedules.remove(params.id, "model");
 			if (removed) return result(removed);
 			const shell = shells.get(params.id);
 			if (shell) {
@@ -348,7 +348,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (verb === "stop" && id) {
-				const removed = schedules.remove(id);
+				const removed = schedules.remove(id, "user");
 				if (removed) return commandCtx.ui.notify(removed, "info");
 				try {
 					const stopping = shells.get(id) ? shells.stop(id, "user") : agents.stop(id, "user");

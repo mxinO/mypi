@@ -116,7 +116,7 @@ test("a dropped delivery is skipped: a recurring one waits for its next run, a o
 	assert.equal(h.schedules.takeDue().length, 2);
 	assert.equal(h.schedules.dropped("s1"), undefined);
 	assert.equal(localTime(new Date(h.schedules.get("s1").next)), "Mon 2026-12-14 09:30");
-	assert.equal(h.schedules.dropped("s2"), scheduleNotices.dropped("s2", false));
+	assert.deepEqual(h.schedules.dropped("s2"), { user: scheduleNotices.dropped("s2", false), model: scheduleTexts.interrupted("s2") });
 	assert.equal(h.schedules.get("s2"), undefined);
 });
 
@@ -142,7 +142,7 @@ test("restore: own records only, ids continue, a passed one-shot is reported and
 	const h = harness("2026-12-14T11:03:00");
 	h.schedules.owner = "session-1";
 	const notices = h.schedules.restore(saved.filter((record) => record.owner === "session-1"), true);
-	assert.deepEqual(notices, [scheduleNotices.missed({ ...first.saved[1] })]);
+	assert.deepEqual(notices, [{ user: scheduleNotices.missed({ ...first.saved[1] }), model: scheduleTexts.missed(first.saved[1].id) }]);
 	assert.deepEqual(h.schedules.list().map((record) => record.id), ["s1"]);
 	assert.equal(localTime(new Date(h.schedules.get("s1").next)), "Mon 2026-12-14 11:10", "no catch-up run on resume");
 	assert.equal(h.add("0 13 * * *", false).id, "s4", "ids are never reused");
@@ -197,5 +197,5 @@ test("a recurring schedule past its end while the process slept is removed, not 
 	now += EXPIRY_MS + 3_600_000;
 	assert.deepEqual(schedules.takeDue(), []);
 	assert.deepEqual(schedules.list(), []);
-	assert.deepEqual(notices, ["Schedule s1 ended (30 days)."]);
+	assert.deepEqual(notices, [{ user: "Schedule s1 ended (30 days).", model: scheduleTexts.expired("s1") }]);
 });

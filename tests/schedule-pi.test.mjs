@@ -166,6 +166,20 @@ test("/schedule makes a recurring schedule; one due during a run is a follow-up;
 	assert.equal(records().get("s1")?.removed, true);
 });
 
+test("the model is told, with the next message, when the user deletes a schedule", async () => {
+	const model = await fakeModel([() => ({ text: "ok" }), () => ({ text: "ok" })]);
+	const h = start(model);
+	await h.pi.request({ type: "get_state" }, 60_000);
+	await h.pi.request({ type: "prompt", message: "/schedule 0 * * * * hourly check" });
+	await h.pi.prompt("hi", 60_000);
+	await h.pi.request({ type: "prompt", message: "/tasks stop s1" });
+	await h.pi.prompt("anything scheduled?", 60_000);
+	assert.equal(h.records().get("s1")?.removed, true);
+	const sent = JSON.stringify(model.requests[1].messages);
+	assert.ok(sent.includes(scheduleTexts.deletedByUser("s1")), sent);
+	assert.ok(!JSON.stringify(model.requests[0].messages).includes(scheduleTexts.deletedByUser("s1")));
+});
+
 test("a follow-up an abort leaves queued is not acted on: it is replaced by a cancelled line", async () => {
 	const once = "0 0 1 1 *";
 	let h;
@@ -201,6 +215,7 @@ test("a follow-up an abort leaves queued is not acted on: it is replaced by a ca
 	await new Promise((done) => setTimeout(done, 500));
 	const sentText = model.requests.map((request) => JSON.stringify(request.messages));
 	assert.ok(!sentText.some((text) => text.includes("Check the deploy")), "the cancelled prompt never reaches the model");
+	assert.ok(sentText[1].includes(scheduleTexts.interrupted("s1")), "the model is told the one-shot was removed");
 	assert.equal(h.entries("mypi-schedule-cancel").length, 1);
 	// Pi drains the leftover follow-up at the end of the next run.
 	assert.equal(model.requests.length, 3);
@@ -238,6 +253,8 @@ test("reopening a session: a passed one-shot is reported and removed, a recurrin
 	assert.ok(h.records().get("s2").next > Date.now() + h.offset(), "the recurring schedule moved to a future run");
 	assert.equal(model.requests.length, 1, "no run on resume");
 	assert.ok(!pi.events.some((event) => event.type === "agent_start"));
+	await pi.prompt("what is scheduled?", 60_000);
+	assert.ok(JSON.stringify(model.requests[1].messages).includes(scheduleTexts.missed("s1")), "the model is told with the next message");
 });
 
 test("without the TUI, saved schedules stay dormant: listed, never fired or changed, no tool", async () => {

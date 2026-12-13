@@ -16,6 +16,7 @@ import { result } from "./agent.ts";
 import {
 	CREATE_DESCRIPTION,
 	type Delivery,
+	type Notice,
 	localTime,
 	type ScheduleRecord,
 	Schedules,
@@ -28,6 +29,8 @@ import {
 export const SCHEDULE_KIND = "mypi-schedule";
 /** The custom entry type of a delivery cancelled while queued: `{ owner, id, due }`. */
 const CANCEL_KIND = "mypi-schedule-cancel";
+/** The custom message type of a note to the model about a schedule the user changed. */
+const NOTE_KIND = "mypi-schedule-note";
 /** The custom message type of a delivered prompt. */
 export const SCHEDULED_PROMPT_KIND = "mypi-scheduled-prompt";
 const TEST_CLOCK = process.env.MYPI_TEST_SCHEDULE_CLOCK;
@@ -53,8 +56,11 @@ export interface ScheduleList {
 	/** Messages with cancelled deliveries replaced, as requests carry them (for a forked subagent's seed). */
 	rewrite(messages: any[]): any[];
 	list(): ScheduleRecord[];
-	/** Deletes one: a message for the caller, or undefined when there is no schedule by that id. */
-	remove(id: string): string | undefined;
+	/**
+	 * Deletes one: a message for the caller, or undefined when there is no schedule by that id. When the
+	 * user deletes one (`/tasks stop`), the model is told with the user's next message.
+	 */
+	remove(id: string, by: "user" | "model"): string | undefined;
 }
 
 export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): ScheduleList {
@@ -80,7 +86,20 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	};
 
 	const notify = (text: string, level: "info" | "warning" = "info") => ctx?.ui.notify(text, level);
-	const schedules = new Schedules({ persist: (record) => pi.appendEntry(SCHEDULE_KIND, record), now: clock, notice: (text) => notify(text) });
+	// The model, which saw the schedule made or delivered, is told when it goes away by other means. The
+	// note is added to the transcript, at the end of the current turn during a run (no extra request);
+	// during a compaction outside a run, with the next message instead. That check also catches a run
+	// starting before agent_start, where the note may wait one run longer: rare, and harmless.
+	const tell = (text: string) => {
+		const compacting = ctx !== undefined && !ctx.isIdle() && !running;
+		pi.sendMessage({ customType: NOTE_KIND, content: text, display: false }, compacting ? { deliverAs: "nextTurn" } : { triggerTurn: false });
+	};
+	const announce = (notice: Notice | undefined, level: "info" | "warning" = "warning") => {
+		if (!notice) return;
+		notify(notice.user, level);
+		if (notice.model) tell(notice.model);
+	};
+	const schedules = new Schedules({ persist: (record) => pi.appendEntry(SCHEDULE_KIND, record), now: clock, notice: (notice) => announce(notice) });
 	const status = () => {
 		if (!ctx || !active) return;
 		const count = schedules.list().length;
@@ -90,8 +109,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 
 	const dropped = (id: string) => {
 		cancel(id);
-		const notice = schedules.dropped(id);
-		if (notice) notify(notice, "warning");
+		announce(schedules.dropped(id));
 	};
 
 	// Sends what is due. Idle: the last one starts a turn (the others are appended first, without one).
@@ -211,7 +229,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 				if (entry.customType === SCHEDULE_KIND && entry.data?.owner === schedules.owner) saved.push(entry.data);
 			}
 		}
-		for (const notice of schedules.restore(saved, active)) notify(notice, "warning");
+		for (const notice of schedules.restore(saved, active)) announce(notice);
 		status();
 		arm();
 	});
@@ -274,11 +292,12 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	return {
 		rewrite,
 		list: () => schedules.list(),
-		remove(id) {
+		remove(id, by) {
 			if (!schedules.get(id)) return undefined;
 			if (!active) return `Schedules are deleted only in the interactive TUI; ${id} was kept.`;
 			cancel(id);
 			schedules.remove(id);
+			if (by === "user") tell(scheduleTexts.deletedByUser(id));
 			status();
 			arm();
 			return scheduleTexts.removed(id);

@@ -190,9 +190,20 @@ export const scheduleTexts = {
 	line: (record: ScheduleRecord) =>
 		`${record.id}: schedule "${record.cron}"${record.recurring ? "" : " (once)"}; next run ${record.next ? localTime(new Date(record.next)) : "none"}; ${record.by === "user" ? "set by the user" : "created by you"}${record.expiresAt ? `; ends ${localTime(new Date(record.expiresAt))}` : ""}; prompt: ${JSON.stringify(record.prompt.length > 80 ? `${record.prompt.slice(0, 80)}…` : record.prompt)}`,
 	removed: (id: string) => `Deleted schedule ${id}.`,
+	// Notes to the model when a schedule goes away without its knowing, added to the transcript.
+	deletedByUser: (id: string) => `[The user deleted schedule ${id}; it will not run again.]`,
+	missed: (id: string) => `[Schedule ${id} was removed without running: it was due while this session was closed.]`,
+	interrupted: (id: string) => `[Schedule ${id} was removed without running: its queued run was cancelled before it started. Do not recreate it unless the user asks.]`,
+	expired: (id: string) => `[Schedule ${id} expired without a last run: recurring schedules last 30 days.]`,
 	/** Replaces a delivery that was cancelled while queued (Pi may still deliver a queued follow-up). */
 	cancelled: (id: string) => `[This run of scheduled prompt ${id} was cancelled; take no action for it.]`,
 };
+
+/** What the user is shown, and what the model is told, when a schedule ends on its own. */
+export interface Notice {
+	user: string;
+	model?: string;
+}
 
 /** User-side notices (the TUI only). */
 export const scheduleNotices = {
@@ -205,8 +216,8 @@ export const scheduleNotices = {
 export interface ScheduleHooks {
 	persist(record: ScheduleRecord): void;
 	now(): number;
-	/** Tells the user something (a schedule that ended while the process was suspended). */
-	notice?(text: string): void;
+	/** Tells the user and the model of a schedule that ended while the process was suspended. */
+	notice?(notice: Notice): void;
 }
 
 /** The schedules of a session: creation, restore, what is due, and what a delivery or a drop does. */
@@ -229,11 +240,11 @@ export class Schedules {
 	 * moves to its next future run, and a one-shot that passed or a recurring one that ended is removed.
 	 * Returns what the user should be told.
 	 */
-	restore(saved: ScheduleRecord[], active: boolean): string[] {
+	restore(saved: ScheduleRecord[], active: boolean): Notice[] {
 		this.records.clear();
 		this.inFlight.clear();
 		this.counter = 0;
-		const notices: string[] = [];
+		const notices: Notice[] = [];
 		const now = this.hooks.now();
 		const zone = localZone();
 		const zones = new Set<string>();
@@ -248,20 +259,20 @@ export class Schedules {
 			if (!active) continue;
 			if (current.zone !== zone) zones.add(current.zone);
 			if (current.expiresAt !== undefined && current.expiresAt <= now) {
-				notices.push(scheduleNotices.expired(current.id));
+				notices.push({ user: scheduleNotices.expired(current.id), model: scheduleTexts.expired(current.id) });
 				this.remove(current.id);
 				continue;
 			}
 			if (current.next === undefined || current.next > now) continue;
 			if (!current.recurring) {
-				notices.push(scheduleNotices.missed(current));
+				notices.push({ user: scheduleNotices.missed(current), model: scheduleTexts.missed(current.id) });
 				this.remove(current.id);
 				continue;
 			}
 			this.advance(current, now);
 		}
 		if (active) {
-			for (const from of zones) notices.push(scheduleNotices.zone(from, zone));
+			for (const from of zones) notices.push({ user: scheduleNotices.zone(from, zone) });
 			for (const record of this.records.values()) {
 				if (record.zone !== zone) this.save({ ...record, zone });
 			}
@@ -331,7 +342,7 @@ export class Schedules {
 			// Ended while the process was suspended.
 			if (record.expiresAt !== undefined && record.expiresAt <= now) {
 				this.remove(record.id);
-				this.hooks.notice?.(scheduleNotices.expired(record.id));
+				this.hooks.notice?.({ user: scheduleNotices.expired(record.id), model: scheduleTexts.expired(record.id) });
 				continue;
 			}
 			const cron = parseCron(record.cron);
@@ -364,7 +375,7 @@ export class Schedules {
 	}
 
 	/** A queued delivery was dropped (Esc): skipped. Returns a notice when that ended the schedule. */
-	dropped(id: string): string | undefined {
+	dropped(id: string): Notice | undefined {
 		const delivery = this.inFlight.get(id);
 		if (!delivery) return undefined;
 		this.inFlight.delete(id);
@@ -372,7 +383,7 @@ export class Schedules {
 		if (!record) return undefined;
 		if (delivery.last) {
 			this.remove(id);
-			return scheduleNotices.dropped(id, record.recurring);
+			return { user: scheduleNotices.dropped(id, record.recurring), model: scheduleTexts.interrupted(id) };
 		}
 		this.advance(record, this.hooks.now());
 		return undefined;

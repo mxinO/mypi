@@ -319,8 +319,8 @@ in Pi-free `schedule-core.ts`); the design, with the references compared, is
   removed and reported, not run.
 - **Delivery:** idle, a due prompt starts a turn; during a run it is a follow-up, never a steer;
   during a compaction it waits. Occurrences due together collapse to the latest. A delivery that
-  Esc drops is skipped, not re-sent. The prompt arrives framed as written earlier, with the user's
-  later messages overriding it.
+  Esc drops is skipped, not re-sent. The prompt arrives framed as written earlier: the model does
+  it now, unless the user has said otherwise since.
 - **Limits:** 20 schedules, recurring ones end after 30 days, minute resolution, no jitter.
 
 ### Web tools are mypi's own
