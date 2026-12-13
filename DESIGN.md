@@ -58,7 +58,7 @@ search; `web_search` for what may have changed since training; `todo_write` for 
 steps; `schedule_create` to check back on long work), so the model uses it on its own judgement, as
 Claude Code's descriptions do, rather than only when the user names it. Codex limits subagents and
 schedules to the user's explicit request; mypi does not, since a model that follows text in a file
-would do as much with `bash`. Limits that matter stay in place: four subagents run at once; at most 20
+would do as much with `bash`. Limits that matter stay in place: eight subagents run at once; at most 20
 schedules, recurring ones ending after 30 days; and the guards on `bash`, `edit` and `write`.
 
 ### Subagents are mypi's own
@@ -81,7 +81,7 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
 | Stop | `TaskStop` | `close_agent` | `task_stop` (shared with background commands); the user: `/tasks stop <id>` |
 | List | `/tasks` | `list_agents` | `task_list` (status, latest activity, session file); `/tasks` |
 | Isolation | `isolation: "worktree"` | cloud | `isolation: "worktree"` |
-| Depth, concurrency | 1 | limits | 1; 4 running, the rest queued |
+| Depth, concurrency | 1 | limits | 1; 8 running, the rest queued |
 | Named agent types | `.claude/agents` | roles | not included: Pi has no agent-definition format; a role is a prompt |
 
 - **The child** is an in-process session built the way Pi's CLI builds one
@@ -249,6 +249,11 @@ and `/tasks`.
   call starts the real command with its own abort controller and returns at once. A foreground call
   without `timeout` still running after 2 minutes is registered as a background command (its
   output so far, up to 1 MB, is written first), detached from Esc, and returned early.
+- **A long result keeps its start and its end**, like Codex (which cuts the middle of exec output),
+  within Pi's budget of 2000 lines or 50KB: the first and last 1000 lines or 25KB each, whole lines
+  only, with a note naming the lines left out and the file Pi saved the whole output to. Pi keeps
+  only the end, which loses a command's first error or a table's header. Rebuilt from that file, so
+  one very long line, or an output Pi could not save, stays as Pi cut it.
 - **Every end is reported once** (`extensions/shell-core.ts`, Pi-free and unit-tested): exit code,
   timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message
   naming the output file. A success says only that (the model reads the file if it needs more); a

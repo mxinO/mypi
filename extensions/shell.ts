@@ -13,9 +13,13 @@ import type { BashOperations, ExtensionAPI, ExtensionContext } from "@earendil-w
 import { createBashToolDefinition, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliPath } from "./agent-helpers.ts";
-import { BASH_NOTE, type Exit, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
+import { BASH_NOTE, type Exit, headAndTail, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
 import { snapshotFunctions, withFunctions } from "./shell-snapshot.ts";
 import { prepareTty, type TtyRun, ttyUnavailable } from "./tty.ts";
+
+// Pi's description says it keeps the last lines; mypi keeps the first and the last (headAndTail).
+const PI_TRUNCATION = "Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file.";
+const TRUNCATION = "Output over 2000 lines or 50KB keeps up to 1000 lines or 25KB from each end, whichever is less, and the whole output is saved to a file the result names.";
 
 /** Output a foreground command keeps in memory, so a moved command's file starts with it. */
 const KEEP_BYTES = 1024 * 1024;
@@ -110,7 +114,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 
 		pi.registerTool({
 			...base,
-			description: base.description + BASH_NOTE,
+			description: base.description.replace(PI_TRUNCATION, TRUNCATION) + BASH_NOTE,
 			parameters: Type.Object({
 				...base.parameters.properties,
 				run_in_background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })),
@@ -237,12 +241,21 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 				};
 				try {
 					const result = await definition.execute(toolCallId, input, signal, onUpdate, ctx);
-					if (!started) return result;
+					if (!started) {
+						const first = result.content[0];
+						const savedTo = (result.details as { fullOutputPath?: string } | undefined)?.fullOutputPath;
+						if (first?.type === "text" && savedTo) return { ...result, content: [{ ...first, text: headAndTail(first.text, savedTo) }, ...result.content.slice(1)] };
+						return result;
+					}
 					return startedText(started);
 				} catch (error) {
 					// The command runs whatever Pi's bash did after starting it: say so, so it is not started twice.
 					if (started) return startedText(started);
-					if (!(error instanceof Moved)) throw error;
+					// An abort or a timeout: Pi's error carries the output.
+					if (!(error instanceof Moved)) {
+						const message = error instanceof Error ? headAndTail(error.message) : undefined;
+						throw message !== undefined && message !== (error as Error).message ? new Error(message) : error;
+					}
 					return text(
 						`[Still running after ${MOVE_MINUTES} minutes, so it was moved to the background as ${error.id}; a message reports when it ends. Its output is written to ${error.file}; the last lines so far follow.]\n\n${error.tail || "(no output)"}`,
 					);

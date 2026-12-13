@@ -70,3 +70,17 @@ test("a function from the user's login shell runs in a bash command", async () =
 	await pi.prompt("go", 60_000);
 	assert.equal(lastToolResult(model.requests[1]), "probe says hi\n/\n");
 });
+
+test("a long bash result keeps its first and last lines; the description says so", async () => {
+	const { model, pi } = await session([() => ({ tool: "bash", args: { command: "seq 1 5000; exit 3" } }), () => ({ text: "done" })]);
+	const calls = toolCalls(await pi.prompt("go", 60_000));
+	assert.deepEqual(calls.map((call) => [call.name, call.isError]), [["bash", true]]);
+	const text = lastToolResult(model.requests[1]);
+	assert.ok(text.startsWith("1\n2\n3\n"), text.slice(0, 20));
+	assert.ok(text.includes("\n1000\n\n(lines 1001-4000 of 5000 omitted)\n\n4001\n"));
+	assert.match(text, /\n5000\n\n\[Lines 1001-4000 of 5000 omitted above\. Full output: \S+pi-bash-[0-9a-f]{16}\.log\]\n\nCommand exited with code 3$/);
+	const bash = model.requests[0].tools.find((tool) => (tool.function?.name ?? tool.name) === "bash");
+	const description = bash.function?.description ?? bash.description;
+	assert.ok(description.includes("keeps up to 1000 lines or 25KB from each end"), description);
+	assert.ok(!description.includes("truncated to last"));
+});

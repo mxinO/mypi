@@ -46,11 +46,12 @@ Design and rules: [DESIGN.md](DESIGN.md).
 | Feature | Tools the model sees |
 |---|---|
 | Web search and fetch, like Claude Code's `WebSearch` and `WebFetch`; search goes through your own OpenAI Responses endpoint | `web_search`, `web_fetch` |
-| Subagents, like Claude Code's and Codex's: same harness, background, fork, worktree | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
+| Subagents, like Claude Code's and Codex's: same harness, background, fork, worktree; up to 8 at once | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
 | Goals, like Codex's and Claude Code's `/goal`: work across turns until done | `/goal`; `goal_update` |
 | Scheduled prompts, like Claude Code's cron tools: once or recurring, such as checking back on a long job; in the TUI (an RPC host can enable them with `MYPI_SCHEDULES=1`); you are shown each one the model makes | `/schedule`; `schedule_create`; listed and deleted with `task_list`, `task_stop`, `/tasks` |
 | Todo list, whole-list like Codex and Claude Code | `todo_write` |
 | Background shell commands, like Claude Code's: notified when they end; a foreground command still running after 2 minutes moves to the background | `bash` gains `run_in_background` |
+| Long output keeps its first and last lines, like Codex, with the whole output in a file | none (`bash`'s result) |
 | Interactive commands, like Codex's: prompts, logins, REPLs in a terminal (Linux); you type secrets with `/tasks send` | `bash` gains `tty`; `task_send` |
 | Guard against forced `rm`, like Codex, plus rules on irreversible actions and git | none (checks every `bash` command) |
 | Read before edit, like Claude Code: `edit` and `write` refuse a file not read, or changed since | none (checks `edit` and `write`) |
