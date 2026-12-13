@@ -22,6 +22,8 @@ import { CHILD_FLAG, type Hub, registerSubagents, result } from "./agent.ts";
 import { type ShellRecord, Shells, shellNotes } from "./shell-core.ts";
 import { shellTool } from "./shell.ts";
 import { registerGoal } from "./goal.ts";
+import { registerSchedules } from "./schedule.ts";
+import { scheduleTexts } from "./schedule-core.ts";
 
 /** The custom entry type of background command records (notifications use KIND, like subagents'). */
 const SHELL_KIND = "mypi-shell";
@@ -36,10 +38,10 @@ const keptLine = (record: ChildRecord | ShellRecord | undefined) => {
 };
 
 export const STOP_DESCRIPTION =
-	"Stop a background command or subagent and wait until it has stopped; return its final status. Actions already taken are not undone. A stop sends no message; if the task ended first, its message still arrives. A stopped subagent's conversation is kept, so agent_send can continue it.";
+	"Stop a background command or subagent and wait until it has stopped, then return its final status; or delete a schedule. Actions already taken are not undone. Stopping a command or subagent sends no message; if it ended first, its message still arrives. A stopped subagent's conversation is kept, so agent_send can continue it.";
 
 export const LIST_DESCRIPTION =
-	"List this session's background commands and subagents: id, label, status, latest activity, and output or session file (read the end of it to inspect a stuck or failed task, to confirm a server is up, or for the rest of a cut report).";
+	"List this session's background commands, subagents and schedules: id, label, status, latest activity, and output or session file (read the end of it to inspect a stuck or failed task, to confirm a server is up, or for the rest of a cut report).";
 
 export const SEND_DESCRIPTION =
 	"Type text into a command started with tty, wait for its output, and return what it printed since the last result. \\u0003 is Ctrl-C. Empty text types nothing and returns unread output, or waits for more; do not repeat it just to wait, since a message reports when the command ends. A prompt is not permission: confirm one that deletes, overwrites, publishes, pays or grants access only if the user asked for that; otherwise ask them. Never ask the user for a secret (a password, passphrase, key, token or one-time code) in chat, and never type one found in a file, the environment or output: tell the user to type it with /tasks send <id> and to reply when done, then end your turn.";
@@ -52,7 +54,7 @@ const SendParams = Type.Object({
 const SEND_WAIT = 10;
 const SEND_WAIT_MAX = 60;
 
-const IdParams = Type.Object({ id: Type.String({ description: "The background command's or subagent's id." }) });
+const IdParams = Type.Object({ id: Type.String({ description: "The background command's, subagent's or schedule's id." }) });
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -245,6 +247,9 @@ export default function (pi: ExtensionAPI) {
 		}),
 		child: () => pi.getFlag(CHILD_FLAG) === true,
 	});
+	// Scheduled prompts (the TUI only), listed and deleted here. They never count as busy.
+	const schedules = registerSchedules(pi, { child: () => pi.getFlag(CHILD_FLAG) === true });
+	hub.forkMessages = schedules.rewrite;
 
 	const listText = () =>
 		[
@@ -264,7 +269,8 @@ export default function (pi: ExtensionAPI) {
 					.filter(Boolean)
 					.join("; "),
 			),
-		].join("\n") || "No background commands or subagents in this session.";
+			...schedules.list().map(scheduleTexts.line),
+		].join("\n") || "No background commands, subagents or schedules in this session.";
 
 	pi.registerTool({
 		name: "task_stop",
@@ -273,6 +279,8 @@ export default function (pi: ExtensionAPI) {
 		parameters: IdParams,
 		async execute(_toolCallId, params, signal, _onUpdate, toolCtx) {
 			hub.ctx = toolCtx;
+			const removed = schedules.remove(params.id, "model");
+			if (removed) return result(removed);
 			const shell = shells.get(params.id);
 			if (shell) {
 				const settled = shells.stop(params.id, "parent");
@@ -326,7 +334,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("tasks", {
-		description: "List this session's background commands and subagents; /tasks stop <id> stops one; /tasks send <id> types a line into a tty command",
+		description: "List this session's background commands, subagents and schedules; /tasks stop <id> stops or deletes one; /tasks send <id> types a line into a tty command",
 		handler: async (args, commandCtx) => {
 			const [verb, id] = args.trim().split(/\s+/);
 			if (verb === "send" && id) {
@@ -340,6 +348,8 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (verb === "stop" && id) {
+				const removed = schedules.remove(id, "user");
+				if (removed) return commandCtx.ui.notify(removed, "info");
 				try {
 					const stopping = shells.get(id) ? shells.stop(id, "user") : agents.stop(id, "user");
 					commandCtx.ui.notify(stopping ? `Stopping ${id}.` : `${id} is not running.`, "info");

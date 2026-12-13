@@ -186,6 +186,8 @@ export interface Hub {
 	owner: string;
 	notify(note: Note): void;
 	changed(): void;
+	/** The conversation a forked subagent starts from, as the parent's requests show it. */
+	forkMessages?(messages: any[]): any[];
 }
 
 /** Registers `agent` and `agent_send`; returns the registry tasks.ts restores, stops and lists. */
@@ -402,7 +404,10 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					const prefix = await inRepo(["rev-parse", "--show-prefix"]);
 					worktree = { path: join(common, "mypi-worktrees", tag), branch: `mypi/agent-${tag}`, base, repo, prefix };
 				}
-				if (params.fork) seeds.set(id, forkSeed(toolCtx.sessionManager.buildSessionProjection().messages, toolCallId));
+				if (params.fork) seeds.set(id, forkSeed(
+						(hub.forkMessages ?? ((messages) => messages))(toolCtx.sessionManager.buildSessionProjection().messages),
+						toolCallId,
+					));
 				const model = params.model ?? (toolCtx.model ? `${toolCtx.model.provider}/${toolCtx.model.id}` : undefined);
 				agents.start({
 					id,

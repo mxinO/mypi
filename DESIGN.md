@@ -48,7 +48,8 @@ pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_i
 pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
 The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k; interactive commands
 (`bash`'s `tty` and `task_send`) ~0.3k; `goal_update` ~0.35k, offered in every request so the tool list
-never changes (see "Prompt cache").
+never changes (see "Prompt cache"). The interactive TUI adds `schedule_create`, ~0.3k (not in the
+table, which is measured in RPC mode).
 
 ### Subagents are mypi's own
 
@@ -298,6 +299,30 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   it off, gets it back at session start and after `/tree`, before any request. To go without it,
   start Pi with `--exclude-tools goal_update`.
 
+### Scheduled prompts are mypi's own
+
+A prompt that starts a turn in this session at a cron time, once or repeatedly, like Claude Code's
+`CronCreate` and DeepSeek Harness's schedules. `extensions/schedule.ts` (rules and model-facing text
+in Pi-free `schedule-core.ts`); the design, with the references compared, is
+[docs/scheduled-prompts.md](docs/scheduled-prompts.md).
+
+- **The interactive TUI only.** An RPC host may run several processes on one session file, each of
+  which would fire every schedule, and print and JSON mode end when the run settles. Elsewhere
+  saved schedules are listed but never fired or changed.
+- **One model tool**, `schedule_create` (5-field cron in local time, a required `recurring`, a prompt
+  of at most 4,000 characters). The user confirms every schedule the model creates. `/schedule`
+  is the user's way. `task_list` and `/tasks` list schedules; `task_stop` and `/tasks stop`
+  delete them.
+- **Saved in the session file** (`mypi-schedule` entries), session-level like background tasks: a
+  fork does not adopt them, `/tree` changes nothing, and `/resume` restores them. A recurring
+  schedule moves to its next future run; a one-shot that passed while the session was closed is
+  removed and reported, not run.
+- **Delivery:** idle, a due prompt starts a turn; during a run it is a follow-up, never a steer;
+  during a compaction it waits. Occurrences due together collapse to the latest. A delivery that
+  Esc drops is skipped, not re-sent. The prompt arrives framed as written earlier: the model does
+  it now, unless the user has said otherwise since.
+- **Limits:** 20 schedules, recurring ones end after 30 days, minute resolution, no jitter.
+
 ### Web tools are mypi's own
 
 mypi used one path of `pi-web-access@0.48.0` (a 30k-line bundle with ~40 search providers, a browser
@@ -354,7 +379,9 @@ session:
 
 - Rules, tool descriptions and the subagent note are constant; the `bash` override and the
   subagent-model enum are registered at session start, before the first request.
-- `goal_update` is offered in every request, goal or not (see "Goals are mypi's own").
+- `goal_update` is offered in every request, goal or not (see "Goals are mypi's own");
+  `schedule_create` is declared for the whole of a TUI session, and a delivered prompt is an
+  appended message.
 - The date section keeps the first run's day (above); the interrupt note and a new day are
   appended messages.
 - The file guard and the shell snapshot change no request.
@@ -375,6 +402,7 @@ change the tool list when servers or tools change.
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
+| Scheduled prompts | mypi's `extensions/schedule.ts` | The TUI only; see "Scheduled prompts are mypi's own". |
 | Date, interrupt note, read before edit, shell functions | mypi's `extensions/context.ts`, `file-guard.ts`, `shell-snapshot.ts` | See "What Claude Code and Codex tell the model and Pi does not". |
 
 Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1; the offline tests pass on 1.10.0.
