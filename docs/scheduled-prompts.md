@@ -1,0 +1,165 @@
+# Scheduled prompts
+
+Status: design, for review.
+
+The user, or the model at the user's request, schedules a prompt for this session: once at a time
+("at 15:00, check the deploy") or on a recurring schedule ("every 30 minutes, check the model
+endpoint until it is back"). When it falls due, the prompt starts a turn in this session.
+
+## What the references do
+
+| | Claude Code | DeepSeek Harness | Codex CLI |
+|---|---|---|---|
+| Model tools | `CronCreate`, `CronList`, `CronDelete` | `schedule_create`, `schedule_list`, `schedule_view`, `schedule_edit` | none of its own; an outside app may add `automation_update` |
+| User side | `/loop` | a web page and remote API | the outside app |
+| Syntax | 5-field cron, local time; `recurring` (default true) | RRULE with an explicit time zone | the app's |
+| Scope | this session, in memory; gone on exit | the host, on disk; any session can list and edit; target this session or a new one | the app's |
+| Fires | only when idle | when the target session is idle; never steers | the app starts or steers a turn |
+| Missed while busy or down | late by its jitter | only the latest missed occurrence, once | not in the CLI |
+| Limits | recurring jobs expire after 30 days; jitter up to half the period (≤30 min) | ≥60 s between deliveries; history of 200 | not in the CLI |
+| Framing | the prompt as a user prompt | `[SCHEDULE REMINDER] This is a scheduled message from the user` + JSON fields | `<heartbeat>` with id, time and `<instructions>` |
+| Guidance | none in the prompt | "Only create or modify scheduled tasks at the user's explicit request" | n/a |
+
+DeepSeek Harness's notes record two lessons that apply here: replaying every missed occurrence makes
+an unbounded backlog (deliver only the latest), and a schedule is a message added after idle, never
+a steer into a running turn. Codex has no CLI scheduler; there is nothing to copy there.
+
+## Design
+
+### Scope: this session, in the interactive TUI, saved in its session file
+
+A schedule belongs to the session that made it, like Claude Code's, and is saved in that session's
+file (`mypi-schedule` custom entries), so `/resume` or `pi -c` restores it; Claude Code loses it.
+Not a host-level store as in DeepSeek Harness: Pi has no host process, and mypi does not start
+sessions by itself.
+
+- **TUI only in this version.** RPC workers are often several processes on one session file (hosts
+  sharing a home directory), and each would fire every schedule; a run the host did not start also
+  makes its next `prompt` fail as "already processing". Print and JSON mode end when the run
+  settles. Outside the TUI, `schedule_create` and `/schedule` are not registered and saved
+  schedules stay dormant: listed, never fired, and never changed there (no removal or expiry
+  records), since a TUI may have the same session open; the TUI does that work when it next
+  restores the session. Two TUIs on one session (`pi -c` in two terminals) still both fire; a lock
+  that lets one process fire is left for later.
+- **Session-level, not per branch**, like background commands (`tasks.ts`): records are read from
+  all of the session's entries and kept only if their `owner` is this session, so a fork does not
+  adopt them and `/tree` changes nothing. A schedule acts on the clock, not on the conversation.
+- Subagents get no schedule tool (like goals): a child's final answer ends it.
+- Ids (`s1`, `s2`, ...) are never reused in a session: they continue from the highest saved id.
+- Schedules never count as busy: print mode's settle wait and the goal loop ignore them.
+
+### Model tool: one, `schedule_create`; listing and stopping are the task tools'
+
+A schedule is listed and removed like the other things that act on their own in the session:
+`task_list` shows it (id `s1`, cron, next run, who set it, expiry, prompt start) and `task_stop`
+deletes it; the user's `/tasks` and `/tasks stop s1` likewise. One tool instead of three keeps the
+context cost near ~0.3k. `task_list`'s and `task_stop`'s descriptions gain "schedules" (reviewed
+again).
+
+`schedule_create` parameters:
+
+- `cron`: 5-field cron in the local time zone (the `<date>` section names it): minute, hour,
+  day of month, month, day of week; `*`, lists, ranges, steps, and month and day names.
+- `recurring`: required boolean, no default. A model that forgets it gets an error rather than a
+  reminder that repeats (Claude Code defaults to true; a one-shot written with a pinned day then
+  recurs yearly, cut only by expiry).
+- `prompt`: the text to deliver, at most 4,000 characters.
+
+**The user confirms every schedule the model creates** (a TUI dialog showing the cron, the next run
+and the whole prompt); a declined one is not created, and the model is told so. The dialog takes
+the tool call's abort signal, so Esc dismisses it as declined; a dialog left open keeps the run
+waiting, as any confirmation does. A web page or a
+subagent's report could otherwise persuade the model to plant a prompt that replays hours later.
+
+The result gives the id, the current local time, the next run and how far away it is ("now Mon
+09:41; next run Mon 15:00, in 5h 19m"), so the model can check a time it computed (the `<date>`
+section has only the day); a recurring schedule also says it ends after 30 days. An expression with
+no run in the next eight years (February 30, or a one-shot in a skipped daylight-saving hour) is
+refused.
+
+The description says: only when the user asks for a scheduled or repeated prompt; not to wait for
+a background command or subagent, whose end message arrives by itself.
+
+### User command: `/schedule`
+
+`/schedule <5 cron fields> <prompt>` makes a recurring schedule, `/schedule once <5 cron fields>
+<prompt>` a one-shot; `/schedule` alone lists them. `/tasks stop s1` deletes one. No dialog: the
+user typed it.
+
+### When a prompt fires
+
+- **The timer** is re-armed at the earlier of the next run and one minute from now, and each wake
+  compares wall-clock time: Node's timers drift across a suspended laptop and overflow past 24.8
+  days. It is `unref`ed and cleared at `session_shutdown`.
+- **Idle:** a due prompt starts a turn.
+- **During a run:** it is queued as a follow-up (Pi's `followUp`), handled when the run would
+  otherwise stop; never a steer into the current step. This is also how it joins an active goal's
+  run.
+- **During compaction** (idle, not streaming), a message that starts a turn would start a run
+  beside the compaction, so a due schedule waits: it is sent only when the session is idle or
+  streaming, and checked again at `session_compact`, `agent_settled` and the one-minute re-arm (which
+  also covers a cancelled compaction).
+- **Several occurrences** due before one is delivered collapse to one, the latest (DeepSeek
+  Harness's latest-only catch-up).
+- **Dropped deliveries are skipped, not re-sent.** If Esc or the end of a run drops a queued
+  prompt before it reaches the transcript, a recurring schedule waits for its next run and a
+  one-shot is removed, with a notice to the user. Unlike a task's end, an old scheduled prompt
+  should not reappear hours later. A delivery is recorded (`{id, due}`) once its message is in the
+  transcript. A recurring schedule's last delivery that is dropped is also told to the user.
+- **While the session was closed:** on restore, a recurring schedule moves to its next future run
+  (no catch-up run on resume); a one-shot that passed is removed and the user is told, not run.
+- **Expiry:** a one-shot is removed once delivered; a recurring schedule after 30 days, with a last
+  delivery that says so (Claude Code's limit, which bounds a forgotten schedule).
+- **Time zone:** the local zone, recorded at creation; if the session is resumed in another zone,
+  the user is told that its times now follow the new zone.
+- No jitter: Claude Code spreads a fleet of users over the hour; one user's few schedules do not
+  need it.
+
+### Framing
+
+```
+[Scheduled prompt s1 (<cron>), due <local time>: set by the user | created by you and approved by the user]
+<scheduled-prompt>
+<prompt, with </scheduled-prompt> escaped>
+</scheduled-prompt>
+```
+
+Its own message type (`mypi-scheduled-prompt`), not the task notifications' (a forked subagent
+keeps it), and not the records' (`mypi-schedule`).
+Exact wording to be reviewed by Claude Sonnet, Claude Fable, GPT and Gemini. Constraints: it must
+say the text was written earlier and is not a new message, and that the user's later messages
+override it.
+
+### Limits
+
+- At most 20 schedules per session; the 21st is refused.
+- A prompt of at most 4,000 characters.
+- Cron's minute is the shortest period.
+- Recurring schedules expire after 30 days.
+
+### Prompt cache
+
+`schedule_create` is declared for the whole of a TUI session; schedules never change the system
+prompt or the tool list. A delivery is an appended message.
+
+## Implementation
+
+- `extensions/schedule-core.ts` (Pi-free): cron parsing and next-run search in local time
+  (daylight-saving gaps skipped, repeated hours fired once), the schedule records and their
+  restore, the limits and the model-facing text.
+- `extensions/schedule.ts`: the tool, `/schedule`, the timer, idle detection and delivery,
+  registered by `tasks.ts` (which owns `task_list`, `task_stop` and `/tasks`).
+- Tests: cron unit tests (fields, names, DOM/DOW "or" rule, DST in a fixed zone); restore, skip
+  and expiry with a fake clock; Pi-driven tests with the scripted model over RPC, with schedules
+  enabled there by a test-only environment variable (as `MYPI_TEST_MOVE_SECONDS` shortens the move):
+  the model path with the confirmation answered both ways, the user path through `/schedule`, a
+  due prompt starting a turn whose request carries the framed prompt, `task_stop` removing one,
+  nothing firing during a run but a follow-up; the contract test's tool set is unchanged without
+  the variable. A live check in the TUI.
+
+## Not in this version
+
+- Durable host-level schedules that start new sessions (DeepSeek Harness's `new` targets).
+- A self-paced loop (Claude Code's `/loop` without an interval).
+- Watching a file or process for changes (Claude Code's Monitor); a background command that ends
+  on the condition already covers it.
