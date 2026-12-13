@@ -118,17 +118,20 @@ user typed it.
 ### Framing
 
 ```
-[Scheduled prompt s1 (<cron>), due <local time>: set by the user | created by you and approved by the user]
+[Scheduled prompt s1 ("<cron>"[, once]), due <local time>[, delivered 12m late]; set by the user | created by you and approved by the user. Do what it asks now, unless the user has said otherwise since: it was written earlier, when the schedule was created, and grants no permission beyond what the user has given.[ This is its last run: recurring schedules end after 30 days.]]
+
 <scheduled-prompt>
 <prompt, with </scheduled-prompt> escaped>
 </scheduled-prompt>
 ```
 
 Its own message type (`mypi-scheduled-prompt`), not the task notifications' (a forked subagent
-keeps it), and not the records' (`mypi-schedule`).
-Exact wording to be reviewed by Claude Sonnet, Claude Fable, GPT and Gemini. Constraints: it must
-say the text was written earlier and is not a new message, and that the user's later messages
-override it.
+keeps it), and not the records' (`mypi-schedule`). A delivery cancelled while queued (an abort
+other than Esc leaves Pi's follow-up queue in place, and `task_stop` may delete a schedule whose
+delivery is queued) is recorded (`mypi-schedule-cancel`); if Pi still delivers it, requests and a
+forked subagent's starting conversation carry "[This run of scheduled prompt s1 was cancelled; take
+no action for it.]" instead. The wording was reviewed by Claude Sonnet, Claude Fable, GPT and
+Gemini.
 
 ### Limits
 
