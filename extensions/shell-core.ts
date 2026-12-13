@@ -179,6 +179,7 @@ export const ttyNotes = {
 	ended: (id: string, file: string, ending?: string) => `${ending ?? `[${id} has ended.]`} Nothing was sent; its output is in ${file}.`,
 	tooLong: (bytes: number) => `The text is too long: send at most ${bytes} bytes at a time.`,
 	notReading: (id: string) => `${id} is not reading its input, so nothing was sent.`,
+	silent: "It printed nothing after the text was sent: it may still be working, or not reading its input.",
 };
 
 const tailText = (file: string, tail: string) =>
@@ -399,7 +400,8 @@ export class Shells {
 		live.held = undefined;
 		const record = live.record;
 		const { text, cut } = term.take();
-		const state = record.status === "running" ? ttyNotes.running(record.id) : (live.ending ?? ttyNotes.stopped(record.id));
+		let state = record.status === "running" ? ttyNotes.running(record.id) : (live.ending ?? ttyNotes.stopped(record.id));
+		if (end === "timeout" && options.fresh && !text.trim()) state += ` ${ttyNotes.silent}`;
 		// A leading newline only ends a line an earlier result showed.
 		const shown = text.replace(/^\n+/, "").trimEnd();
 		const output = shown ? `${cut ? `[earlier output in ${record.file}]\n` : ""}${shown}` : "(no new output)";

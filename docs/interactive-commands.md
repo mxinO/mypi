@@ -87,7 +87,11 @@ message, `timeout`), with three differences:
   the program never sees end of input until the command is stopped. A write the pipe cannot take
   (`EAGAIN`: the pipe buffer is full of input the program does not read) fails with "the program
   is not reading its input" instead of waiting: a blocked write would hold one of libuv's four
-  file threads for good. The FIFO is removed when the command ends.
+  file threads for good. The FIFO is removed when the command ends. The program itself can freeze
+  before that error: once the terminal's own input buffer (~4 KB) is full, `script` blocks writing
+  it and stops moving output too; the FIFO still takes ~64 KB more. It takes several unread sends,
+  `task_stop` recovers it, and a send whose wait ends with no output at all says the program "may
+  still be working, or not reading its input".
 - **It runs in Pi's shell.** `script -c` runs `$SHELL -c`, so a user whose login shell is fish or
   zsh would otherwise have bash commands parsed by that shell. mypi runs `script` with `SHELL` set
   to Pi's shell (`getShellConfig(shellPath)`) and passes the command in an environment variable,
@@ -122,8 +126,9 @@ line per progress redraw and garbled edits. Two measures, the first from Codex:
      not just the text before the cursor. A progress bar leaves one line, its last state;
    - an unfinished line (a prompt such as `Name? `, which has no newline) is written when the
      output goes quiet and when the command ends, so the log never lacks a prompt the agent was
-     shown. The file cannot take it back: text after such a write is appended, and a `\r` after it
-     starts a new line in the file.
+     shown. The file cannot take it back: text after such a write is appended, and if a written
+     character is then changed (a progress bar redrawn after `\r`), the line is written again whole
+     on a new line. A redraw of the same text is not a change.
 
 The terminal echoes typed text, so the log reads like the session: `Name? bob`. Input typed with
 echo off (a password) does not appear. Lines a program redraws by moving the cursor up are not
@@ -149,7 +154,9 @@ SIGKILL, done synchronously in the same tick as aborting Pi's `exec`. Neither st
 stop is reported as a stop (a separate `pkill` process would let the program die first, `script`
 exit on its own, and the stop show as exit code 137). `task_stop`, session end and shutdown work
 this way. Pi's own timeout and abort kill inside its `exec`, out of mypi's hands, so when `exec`
-ends that way mypi kills the inner session afterwards.
+ends that way mypi kills the inner session afterwards (once: a second scan could hit a new session
+that reused the id). A command that exits normally is not chased: what it left running (`nohup x &`)
+survives, as with a plain background command.
 
 `task_list` marks `tty` commands.
 
@@ -200,6 +207,7 @@ result, so nothing that arrives between calls is lost. Rules:
   quiet for 1 s, when the command ends (at once, with its exit status), when `wait_seconds` runs
   out (default 10, max 60; 10 for the start), or when the user presses Esc (the command keeps
   running). A command that prints nothing returns at `wait_seconds`.
+- The result's leading newlines and trailing white space are trimmed (a prompt shows as `Name?`).
 - The result includes the line still being drawn (a prompt, or "Downloading 45%" when the wait
   ran out on a progress bar). It is the line cleaner's text, so a progress bar shows its last state.
 - The output is cut to its last 8 KB, at a line start where possible (the usual 10-line,
@@ -222,10 +230,10 @@ Text the agent sends is in the transcript and goes to the model provider. So:
 - The user types secrets directly: `/tasks send <id>` asks for a line (`ctx.ui.input`) and writes
   it to the command's terminal, not through the model or the session file. It plays the part of
   Claude Code's `! <command>` and DeepSeek Harness's `control=user`. `ui.input` does not mask, so
-  the text is visible on screen while typed; the description says so. The typed text stays out of
-  the model only at a prompt with echo off (a password prompt): at a prompt that echoes, it is in
-  the output, and so in the file and the agent's next result. A user send does not wake the agent;
-  the command's end does.
+  the text is visible on screen while typed; the description says so. At a prompt with echo off (a
+  password prompt) the typed text is in no output. At a prompt that echoes, it is in the output
+  file; the agent's next result leaves the echo out when it matches what was typed, as for the
+  agent's own sends. A user send does not wake the agent; the command's end does.
 - A program that turns echo off keeps it off: what the user or agent types there is not in the
   output.
 - `/tasks send` works in the TUI and over RPC, where Pi runs `/name` commands even while the agent
@@ -240,8 +248,9 @@ before writing, with the guard's `hasForcedRm` (the guard's own `tool_call` hook
 command's state, so the check lives in `task_send`): it turns `\r` into `\n` and checks the
 command's unfinished input line (text sent since the last Enter) plus the new text as one script,
 so a command split across sends or continued with `\` is still seen. A blocked send writes
-nothing and is not added to the unfinished line; Ctrl-C and Ctrl-U clear it. This is a best
-effort: a program with its own command language is not parsed. The guard is not a sandbox, here
+nothing and is not added to the unfinished line; Ctrl-C and Ctrl-U clear it, and backspaces
+edit it. Other editing keys (Ctrl-W, arrows, other escapes) could rewrite the line in ways the check
+does not follow, so a line holding one that mentions `rm` is blocked. This is a best effort: a program with its own command language is not parsed. The guard is not a sandbox, here
 or for `bash`.
 
 ### Print and JSON mode
@@ -257,6 +266,10 @@ One boolean on `bash` and one tool with three parameters, whose description carr
 rule and the `/tasks send` pointer: about 270 tokens on every request (1,085 characters of schema
 and description; the README's first-request figure includes them). Codex adds two tools and DeepSeek Harness
 six for the same job.
+
+`tty` is in `bash`'s schema everywhere; where it cannot run (not Linux, or no `script`), a call
+with it fails with the reason. Leaving it out there would save its tokens on those systems; it is
+kept simple until macOS is checked.
 
 ## Not in this design
 

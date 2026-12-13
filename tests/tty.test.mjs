@@ -160,6 +160,8 @@ test("the guard blocks a forced rm typed into a shell, across sends", { skip }, 
 	await h.shells.stop(id, "parent");
 });
 
+// The send fails rather than blocking mypi. The program itself can freeze before that: once the
+// terminal's input buffer is full, script stops moving its output too (task_stop recovers it).
 test("a program that does not read its input fails the send instead of blocking", { skip }, async () => {
 	const h = harness();
 	const { id } = h.start("stty -icanon -echo; sleep 30");

@@ -40,13 +40,14 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~0.8k | ~2.8k | ~3.6k |
+| mypi | ~0.8k | ~3.1k | ~3.9k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
 subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and
 pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`), and
 pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
-The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k.
+The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k; interactive commands
+(`bash`'s `tty` and `task_send`) ~0.27k.
 
 ### Subagents are mypi's own
 
@@ -189,7 +190,7 @@ and `/tasks`.
 | Result | a notification starts a turn | poll `write_stdin` | a notification starts a turn (confirmed delivery); a failure's includes its last lines |
 | Output | an output file | `write_stdin` | an output file, read with `read` |
 | Stop, list | `TaskStop`, `/tasks` | TUI | `task_stop`, `task_list`, `/tasks` |
-| stdin | no | yes (PTY) | no |
+| stdin | no | yes (PTY) | with `tty`: a terminal, `task_send`, `/tasks send` ([docs/interactive-commands.md](docs/interactive-commands.md)) |
 
 - **Pi's bash does the work** (`extensions/shell.ts`): each call builds Pi's definition with the
   settings' `shellPath` and `shellCommandPrefix` and shell operations that wrap Pi's own, so the

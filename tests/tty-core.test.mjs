@@ -158,3 +158,10 @@ test("a wait ends when the command ends, or on abort", async () => {
 	controller.abort();
 	assert.equal(await aborted, "aborted");
 });
+
+test("editing keys the guard does not model block a line that mentions rm", () => {
+	// Ctrl-W and arrow keys could turn these into rm -rf in a line editor.
+	assert.equal(guardSend("", "rm -r junk\x17-f x\n").blocked, true);
+	assert.equal(guardSend("", "rm -r x\x1b[D\x1b[Df\n").blocked, true);
+	assert.equal(guardSend("", "ls\x1b[A\n").blocked, false);
+});

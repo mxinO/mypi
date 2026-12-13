@@ -59,6 +59,7 @@ export function prepareTty(dir: string, id: string, command: string, shell: stri
 	// non-blocking, so a full pipe fails the write instead of holding a thread.
 	const fd = openSync(fifo, constants.O_RDWR | constants.O_NONBLOCK);
 	let open = true;
+	let killed = false;
 	const base = env ?? process.env;
 	return {
 		command: OUTER,
@@ -80,13 +81,17 @@ export function prepareTty(dir: string, id: string, command: string, shell: stri
 			},
 		},
 		kill() {
+			// Once: a second scan after the session died could hit a new session that reused its id.
+			if (killed) return;
 			let sid: number;
 			try {
 				sid = Number(readFileSync(sidFile, "utf8"));
 			} catch {
 				return;
 			}
-			if (Number.isInteger(sid) && sid > 1) killSession(sid);
+			if (!Number.isInteger(sid) || sid <= 1) return;
+			killed = true;
+			killSession(sid);
 		},
 		cleanup() {
 			if (open) closeSync(fd);

@@ -190,7 +190,11 @@ export function guardSend(input: string, text: string): { blocked: boolean; inpu
 		else if (char === "\x7f" || char === "\b") line = [...line].slice(0, -1).join("");
 		else line += char;
 	}
-	const blocked = hasForcedRm([...lines, line].join("\n"));
+	const script = [...lines, line].join("\n");
+	// Keys this does not model (Ctrl-W, arrows and other escapes) can rewrite a line: such a line that
+	// mentions rm is blocked rather than guessed at.
+	const edited = /[\x00-\x08\x0b-\x1f\x7f]/.test(script.replace(/\t/g, "")) && /\brm\b/.test(script);
+	const blocked = edited || hasForcedRm(script);
 	// Lines continued with a backslash are still one command.
 	let kept = lines.length;
 	while (kept > 0 && lines[kept - 1].endsWith("\\")) kept--;

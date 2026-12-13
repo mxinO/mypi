@@ -79,3 +79,44 @@ test("/tasks send types a secret into the terminal; it reaches neither the model
 	const file = /written to (\S+b1\.log)/.exec(lastToolResult(model.requests[1]))[1];
 	assert.equal(readFileSync(file, "utf8"), `Password: \ngot ${secret.length} chars\n`, "the program got the secret");
 });
+
+/** Processes whose command line is exactly `args`. */
+function processes(args) {
+	return readdirSync("/proc")
+		.filter((name) => /^\d+$/.test(name))
+		.filter((pid) => {
+			try {
+				return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ") === args;
+			} catch {
+				return false;
+			}
+		});
+}
+
+test("task_stop ends the whole terminal session and removes its files", { skip }, async () => {
+	let file;
+	const { model, pi } = await session([
+		() => ({ tool: "bash", args: { command: "bash --norc -i", tty: true } }),
+		(request) => {
+			file = /written to (\S+b1\.log)/.exec(lastToolResult(request))[1];
+			return { tool: "task_send", args: { id: "b1", text: '(trap "" HUP; exec sleep 7781) &\nsleep 7782 &\n', wait_seconds: 3 } };
+		},
+		() => ({ tool: "task_stop", args: { id: "b1" } }),
+	]);
+	const events = await pi.prompt("go", 60_000);
+	assert.deepEqual(toolCalls(events).map((call) => [call.name, call.isError]), [["bash", false], ["task_send", false], ["task_stop", false]]);
+	assert.match(lastToolResult(model.requests[3]), /^b1 stopped\./);
+	assert.deepEqual([...processes("sleep 7781"), ...processes("sleep 7782")], []);
+	const dir = file.slice(0, file.lastIndexOf("/"));
+	assert.deepEqual(readdirSync(dir).filter((name) => /^b1\.(in|sid)$/.test(name)), []);
+});
+
+test("Pi's timeout ends the whole terminal session", { skip }, async () => {
+	const { model, pi } = await session([() => ({ tool: "bash", args: { command: '(trap "" HUP; exec sleep 7783) & echo started; sleep 30', tty: true, timeout: 2 } })]);
+	await pi.prompt("go", 60_000);
+	// The end arrives as a message and starts a run.
+	const deadline = Date.now() + 15_000;
+	while (!JSON.stringify(model.requests.at(-1)).includes("was killed at its 2-second timeout") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+	assert.match(JSON.stringify(model.requests.at(-1)), /was killed at its 2-second timeout/);
+	assert.deepEqual(processes("sleep 7783"), []);
+});
