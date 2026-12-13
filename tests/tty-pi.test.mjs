@@ -95,16 +95,21 @@ function processes(args) {
 
 test("task_stop ends the whole terminal session and removes its files", { skip }, async () => {
 	let file;
+	let running = 0;
 	const { model, pi } = await session([
 		() => ({ tool: "bash", args: { command: "bash --norc -i", tty: true } }),
 		(request) => {
 			file = /written to (\S+b1\.log)/.exec(lastToolResult(request))[1];
 			return { tool: "task_send", args: { id: "b1", text: '(trap "" HUP; exec sleep 7781) &\nsleep 7782 &\n', wait_seconds: 3 } };
 		},
-		() => ({ tool: "task_stop", args: { id: "b1" } }),
+		() => {
+			running = processes("sleep 7781").length + processes("sleep 7782").length;
+			return { tool: "task_stop", args: { id: "b1" } };
+		},
 	]);
 	const events = await pi.prompt("go", 60_000);
 	assert.deepEqual(toolCalls(events).map((call) => [call.name, call.isError]), [["bash", false], ["task_send", false], ["task_stop", false]]);
+	assert.equal(running, 2, "both jobs ran before the stop");
 	assert.match(lastToolResult(model.requests[3]), /^b1 stopped\./);
 	assert.deepEqual([...processes("sleep 7781"), ...processes("sleep 7782")], []);
 	const dir = file.slice(0, file.lastIndexOf("/"));
@@ -114,6 +119,8 @@ test("task_stop ends the whole terminal session and removes its files", { skip }
 test("Pi's timeout ends the whole terminal session", { skip }, async () => {
 	const { model, pi } = await session([() => ({ tool: "bash", args: { command: '(trap "" HUP; exec sleep 7783) & echo started; sleep 30', tty: true, timeout: 2 } })]);
 	await pi.prompt("go", 60_000);
+	assert.match(lastToolResult(model.requests[1]), /started$/, "the command ran");
+	assert.equal(processes("sleep 7783").length, 1, "its child is running");
 	// The end arrives as a message and starts a run.
 	const deadline = Date.now() + 15_000;
 	while (!JSON.stringify(model.requests.at(-1)).includes("was killed at its 2-second timeout") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));

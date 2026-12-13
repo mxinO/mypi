@@ -250,7 +250,8 @@ command's unfinished input line (text sent since the last Enter) plus the new te
 so a command split across sends or continued with `\` is still seen. A blocked send writes
 nothing and is not added to the unfinished line; Ctrl-C and Ctrl-U clear it, and backspaces
 edit it. Other editing keys (Ctrl-W, arrows, other escapes) could rewrite the line in ways the check
-does not follow, so a line holding one that mentions `rm` is blocked. This is a best effort: a program with its own command language is not parsed. The guard is not a sandbox, here
+does not follow, so a line holding one that mentions `rm` is blocked.
+This is a best effort: a program with its own command language is not parsed. The guard is not a sandbox, here
 or for `bash`.
 
 ### Print and JSON mode
