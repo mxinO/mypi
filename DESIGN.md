@@ -337,11 +337,13 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
 
 Providers cache a request's prefix, so a request that only appends to the last one reads the
 conversation from the cache. Pi keeps its transcript append-only: a later prompt or tool change is
-a new system message, and an aborted reply is always left out. But for models that take no system
-message mid-conversation (Pi's default, `compat.supportsMidConvoSystemMessages`; only some catalog
-models such as DeepSeek's set it, and Google's APIs never use it), the request is rebuilt with
-the current prompt and tools at its head, so any change to them misses the cache for the whole
-conversation. mypi therefore keeps the prompt and tool list fixed during a session:
+a new system message, and an aborted reply is always left out. Models marked as taking system
+messages mid-conversation (`compat.supportsMidConvoSystemMessages`: in Pi's catalog, current
+Claude, GPT-5.4 and later, Kimi K2.6 and later) get that message where it is. For all others, the
+default, including custom `models.json` entries, older and local models and every Gemini model, the
+request is rebuilt with the current prompt and tools at its head, so any change to them misses
+the cache for the whole conversation. mypi therefore keeps the prompt and tool list fixed during a
+session:
 
 - Rules, tool descriptions and the subagent note are constant; the `bash` override and the
   subagent-model enum are registered at session start, before the first request.
@@ -356,7 +358,8 @@ Two known exceptions:
   the earlier copy so the request still ends with the message that started the run. That is rare:
   it needs Esc or `clear_queue` while the original was queued.
 
-Compaction rewrites the conversation by design.
+Compaction rewrites the conversation by design, and Pi's own MCP and tool-search extensions may
+change the tool list when servers or tools change.
 
 ## What is in v1
 

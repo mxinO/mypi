@@ -19,7 +19,7 @@ test("the date is the local day, its weekday and the time zone", () => {
 });
 
 test("the prompt keeps the first run's date; a new day is told once, after the conversation", (t) => {
-	t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-13T23:59:00Z") });
+	t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-13T12:00:00Z") });
 	const { handlers } = load();
 	const run = () => {
 		const event = { systemPromptOptions: { sections: {} } };
@@ -28,7 +28,8 @@ test("the prompt keeps the first run's date; a new day is told once, after the c
 	};
 	const first = dateText();
 	assert.deepEqual(run(), { date: first, result: undefined });
-	t.mock.timers.setTime(new Date("2026-12-14T00:01:00Z").getTime());
+	// Two days on, so the local day changes in every time zone.
+	t.mock.timers.setTime(new Date("2026-12-15T12:00:00Z").getTime());
 	const next = dateText();
 	assert.notEqual(next, first);
 	assert.deepEqual(run(), { date: first, result: { message: { customType: DATE_KIND, content: next, display: false } } }, "the section, and so the cached prefix, is unchanged");
