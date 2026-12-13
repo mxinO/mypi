@@ -22,7 +22,6 @@ const KEEP_BYTES = 1024 * 1024;
 const moveAfterMs = (Number(process.env.MYPI_TEST_MOVE_SECONDS) || MOVE_MINUTES * 60) * 1000;
 
 const BACKGROUND_PARAM = "Start the command in the background and return at once; only when you can continue without its result.";
-// Not yet reviewed by other model families.
 const TTY_PARAM =
 	"Run the command in a terminal with its input open, so task_send can answer its prompts. Only for commands that prompt for input, such as a login, an installer or a REPL; not for full-screen programs such as editors. Implies run_in_background; the result shows its first output.";
 /** How long a `tty` command's start waits for its first output. */

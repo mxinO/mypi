@@ -1,7 +1,8 @@
 # Interactive commands: design
 
 Status: approved and built (`extensions/tty-core.ts`, `extensions/tty.ts`, `shell-core.ts`, `shell.ts`,
-`tasks.ts`). The model-facing text is in review by several model families.
+`tasks.ts`). The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini
+(four rounds, until all four found it ready).
 
 ## Problem
 

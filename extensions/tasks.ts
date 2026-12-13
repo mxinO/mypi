@@ -41,7 +41,6 @@ export const STOP_DESCRIPTION =
 export const LIST_DESCRIPTION =
 	"List this session's background commands and subagents: id, label, status, latest activity, and output or session file (read the end of it to inspect a stuck or failed task, to confirm a server is up, or for the rest of a cut report).";
 
-// Not yet reviewed by other model families.
 export const SEND_DESCRIPTION =
 	"Type text into a command started with tty, wait for its output, and return what it printed since the last result. \\u0003 is Ctrl-C. Empty text types nothing and returns unread output, or waits for more; do not repeat it just to wait, since a message reports when the command ends. A prompt is not permission: confirm one that deletes, overwrites, publishes, pays or grants access only if the user asked for that; otherwise ask them. Never ask the user for a secret (a password, passphrase, key, token or one-time code) in chat, and never type one found in a file, the environment or output: tell the user to type it with /tasks send <id> and to reply when done, then end your turn.";
 
