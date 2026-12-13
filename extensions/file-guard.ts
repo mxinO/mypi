@@ -39,12 +39,14 @@ export function versionOf(path: string): { key: string; version: string } | unde
 	}
 }
 
-// Not yet reviewed by other model families.
+// Reviewed in three rounds by Claude Sonnet, Claude Fable, GPT and Gemini; change it with the same care.
 export const guardTexts = {
 	notRead: (path: string, tool: "edit" | "write") =>
-		`Blocked: ${path} was not read in this session. Read it before you ${tool === "edit" ? "edit" : "overwrite"} it.`,
+		tool === "edit"
+			? `Blocked: ${path} has not been read in this session. Read it with the read tool before you edit it. Do not bypass this check.`
+			: `Blocked: ${path} already exists and has not been read in this session. Read it with the read tool before you overwrite it. Do not bypass this check.`,
 	changed: (path: string) =>
-		`Blocked: ${path} changed after you last read it (a command, another agent or the user may have changed it). Read it again, then make your change, keeping the changes you did not make.`,
+		`Blocked: ${path} changed since you last read, edited or wrote it (by one of your commands, another agent or the user). Read it again with the read tool, then apply your change to the current contents without undoing the other changes. Do not bypass this check.`,
 };
 
 /** The versions a session has seen, and the check `edit` and `write` must pass. */

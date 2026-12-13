@@ -176,7 +176,8 @@ tests port Codex's cases; the live test checks the block on Gemini, Claude and G
 
 A second rule (~55 tokens) carries the git manners both references state: commit, amend, branch or
 push only when asked; leave changes the agent did not make; keep git config and hooks. It is
-guidance only: nothing blocks a commit.
+guidance only: nothing blocks a commit. The new texts here and below were reviewed in three rounds by
+Claude Sonnet, Claude Fable, GPT and Gemini.
 
 ### What Claude Code and Codex tell the model and Pi does not
 

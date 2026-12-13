@@ -8,9 +8,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 /** The custom message type of the interrupt note. */
 export const INTERRUPTED_KIND = "mypi-interrupted";
 
-// Not yet reviewed by other model families.
+// Reviewed in three rounds by Claude Sonnet, Claude Fable, GPT and Gemini; change it with the same care.
 export const INTERRUPTED =
-	"The user interrupted your previous turn on purpose. A reply cut off there was not kept, a tool call cut off may have partly run, and background commands and subagents keep running. Do not resume the interrupted work unless the user asks.";
+	"The user interrupted your previous turn on purpose. A reply cut off there is missing from this conversation, a tool call cut off may have partly run, and background commands or subagents may still be running. Follow the user's next message: it may stop, redirect or continue that work. Before retrying an interrupted action, check what it already did.";
 
 /** Today's date in the local time zone, as the system prompt's `date` section says it. */
 export function dateText(now = new Date(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone): string {
