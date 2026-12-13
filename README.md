@@ -42,7 +42,7 @@ Design and rules: [DESIGN.md](DESIGN.md).
 |---|---|
 | Web search and fetch, like Claude Code's `WebSearch` and `WebFetch`; search goes through your own OpenAI Responses endpoint | `web_search`, `web_fetch` |
 | Subagents, like Claude Code's and Codex's: same harness, background, fork, worktree | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
-| Goals, like Codex's and Claude Code's `/goal`: work across turns until done | `/goal`; `update_goal` only while a goal runs |
+| Goals, like Codex's and Claude Code's `/goal`: work across turns until done | `/goal`; `goal_update` only while a goal runs |
 | Todo list, whole-list like Codex and Claude Code | `todo_write` |
 | Background shell commands, like Claude Code's: notified when they end | `bash` gains `run_in_background` |
 | Guard against forced `rm`, like Codex, plus one rule on irreversible actions | none (checks every `bash` command) |

@@ -232,7 +232,7 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 |---|---|---|---|
 | Set, clear | `/goal <objective>`, `/goal clear` | `/goal`; `create_goal` when the user asks | `/goal <objective>` (`/goal set …` for one starting with a verb), `/goal clear` |
 | Pause, resume | no | the user; the model only at the user's request | `/goal pause [reason]`, `/goal resume`; the model only at the user's explicit request |
-| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `update_goal` (complete, blocked, paused), active only while a goal runs |
+| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `goal_update` (complete, blocked, paused), active only while a goal runs |
 | Stuck | ? | the model marks `blocked` after 3 turns of one blocker | the same, plus 3 idle or 3 failed laps end it `blocked` |
 | Budget | no | optional token budget | none (`/goal` shows laps) |
 
@@ -246,7 +246,7 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 - **Setting a goal** starts a turn when idle in the TUI, print and JSON mode (print and JSON wait for
   the whole goal); in RPC the client starts it. Mid-run the goal arrives as a hidden steer. In RPC
   and after a restart the goal is restated, hidden, when the next run starts.
-- **Stale calls:** every goal message carries its `goalId`; `update_goal` is refused until a request
+- **Stale calls:** every goal message carries its `goalId`; `goal_update` is refused until a request
   has carried the current one, so a call meant for a replaced goal cannot end the new one.
 - **Esc** pauses the goal in the TUI. In RPC, print and JSON an abort leaves it active (an RPC
   host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart).

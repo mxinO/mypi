@@ -19,7 +19,7 @@ const ACTIVE_TOOLS = [
 ];
 const INACTIVE_TOOLS = [
 	"find", "grep", "ls", "powershell",
-	"update_goal", // extensions/goal.ts: active only while a goal runs
+	"goal_update", // extensions/goal.ts: active only while a goal runs
 ];
 const COMMANDS = [
 	"tasks", // extensions/tasks.ts
