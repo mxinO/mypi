@@ -229,10 +229,12 @@ sent again, as with a command the agent stopped itself; if that result did not r
 
 Text the agent sends is in the transcript and goes to the model provider. So:
 
-- The tool description says never to ask for a password, token or one-time code in chat, and
-  never to type one found in a file, the environment or output; the agent tells the user to type it
-  with `/tasks send <id>` and ends its turn. It also says a prompt is not permission: the agent
-  confirms one that deletes, overwrites, publishes or grants access only if the user asked for that.
+- The tool description says never to ask for a secret (a password, passphrase, key, token or
+  one-time code) in chat, and never to type one found in a file, the environment or output; the
+  agent tells the user to type it with `/tasks send <id>` and to reply when done (a user send does
+  not wake the agent), then ends its turn. It also says a prompt is not permission: the agent
+  confirms one that deletes, overwrites, publishes, pays or grants access only if the user asked
+  for that.
 - Results label the program's output as data, not instructions, and not from the user, as other
   command output in mypi is.
 - The user types secrets directly: `/tasks send <id>` asks for a line (`ctx.ui.input`) and writes

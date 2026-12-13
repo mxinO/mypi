@@ -43,7 +43,7 @@ export const LIST_DESCRIPTION =
 
 // Not yet reviewed by other model families.
 export const SEND_DESCRIPTION =
-	"Type text into a command started with tty, wait for its output, and return what it printed since the last result. \\u0003 is Ctrl-C. Empty text types nothing and returns unread output, or waits for more; do not repeat it just to wait, since a message reports when the command ends. A prompt is not permission: confirm one that deletes, overwrites, publishes or grants access only if the user asked for that; otherwise ask them. Never ask the user for a password, token or one-time code in chat, and never type one found in a file, the environment or output: tell the user to type it with /tasks send <id>, then end your turn.";
+	"Type text into a command started with tty, wait for its output, and return what it printed since the last result. \\u0003 is Ctrl-C. Empty text types nothing and returns unread output, or waits for more; do not repeat it just to wait, since a message reports when the command ends. A prompt is not permission: confirm one that deletes, overwrites, publishes, pays or grants access only if the user asked for that; otherwise ask them. Never ask the user for a secret (a password, passphrase, key, token or one-time code) in chat, and never type one found in a file, the environment or output: tell the user to type it with /tasks send <id> and to reply when done, then end your turn.";
 
 const SendParams = Type.Object({
 	id: Type.String({ description: "The id of a command started with tty." }),
