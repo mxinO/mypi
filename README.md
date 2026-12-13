@@ -27,8 +27,8 @@ Needs Node >= 22.19 and Pi 1.10.0 (the version the tests run on). Pi clones the 
 `~/.pi/agent/git/github.com/mxinO/mypi`, installs its dependencies and adds the source to `packages`
 in `~/.pi/agent/settings.json`. New Pi sessions load mypi; running ones keep what they loaded.
 
-- Update: change the tag in `settings.json` `packages` (or `pi install` the new tag), then
-  `pi update --extensions`.
+- Update: `pi install` the new tag; it replaces the old one. A pin is a tag or a full commit
+  SHA (Pi cannot fetch a short one), and `pi update` leaves a pin where it is.
 - Remove: `pi remove git:git@github.com:mxinO/mypi`.
 - Develop: `pi install /path/to/checkout` loads a checkout in place (run `npm ci` in it first).
 
