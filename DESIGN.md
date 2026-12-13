@@ -40,13 +40,14 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~0.8k | ~2.8k | ~3.6k |
+| mypi | ~0.8k | ~3.1k | ~3.9k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
 subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and
 pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`), and
 pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
-The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k.
+The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k; interactive commands
+(`bash`'s `tty` and `task_send`) ~0.3k.
 
 ### Subagents are mypi's own
 
@@ -189,7 +190,7 @@ and `/tasks`.
 | Result | a notification starts a turn | poll `write_stdin` | a notification starts a turn (confirmed delivery); a failure's includes its last lines |
 | Output | an output file | `write_stdin` | an output file, read with `read` |
 | Stop, list | `TaskStop`, `/tasks` | TUI | `task_stop`, `task_list`, `/tasks` |
-| stdin | no | yes (PTY) | no |
+| stdin | no | yes (PTY) | with `tty`: a terminal, `task_send`, `/tasks send` ([docs/interactive-commands.md](docs/interactive-commands.md)) |
 
 - **Pi's bash does the work** (`extensions/shell.ts`): each call builds Pi's definition with the
   settings' `shellPath` and `shellCommandPrefix` and shell operations that wrap Pi's own, so the
@@ -232,7 +233,7 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 |---|---|---|---|
 | Set, clear | `/goal <objective>`, `/goal clear` | `/goal`; `create_goal` when the user asks | `/goal <objective>` (`/goal set …` for one starting with a verb), `/goal clear` |
 | Pause, resume | no | the user; the model only at the user's request | `/goal pause [reason]`, `/goal resume`; the model only at the user's explicit request |
-| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `update_goal` (complete, blocked, paused), active only while a goal runs |
+| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `goal_update` (complete, blocked, paused), active only while a goal runs |
 | Stuck | ? | the model marks `blocked` after 3 turns of one blocker | the same, plus 3 idle or 3 failed laps end it `blocked` |
 | Budget | no | optional token budget | none (`/goal` shows laps) |
 
@@ -246,7 +247,7 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 - **Setting a goal** starts a turn when idle in the TUI, print and JSON mode (print and JSON wait for
   the whole goal); in RPC the client starts it. Mid-run the goal arrives as a hidden steer. In RPC
   and after a restart the goal is restated, hidden, when the next run starts.
-- **Stale calls:** every goal message carries its `goalId`; `update_goal` is refused until a request
+- **Stale calls:** every goal message carries its `goalId`; `goal_update` is refused until a request
   has carried the current one, so a call meant for a replaced goal cannot end the new one.
 - **Esc** pauses the goal in the TUI. In RPC, print and JSON an abort leaves it active (an RPC
   host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart).

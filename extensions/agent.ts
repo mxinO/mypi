@@ -33,7 +33,7 @@ import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Ses
 import { cliPath, forkSeed, KIND, name, notes, type SubagentModel, subagentModels } from "./agent-helpers.ts";
 
 // The task tools a child does not get: it cannot start subagents, and has no background commands.
-export const TOOLS = ["agent", "agent_send", "task_stop", "task_list"];
+export const TOOLS = ["agent", "agent_send", "task_stop", "task_list", "task_send"];
 /** Set in a child's flags, so its own mypi extension knows it is a child. */
 export const CHILD_FLAG = "mypi-subagent";
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;

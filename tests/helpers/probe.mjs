@@ -39,9 +39,10 @@ export function testEnv(extra) {
 	return { ...process.env, PI_OFFLINE: "1", ...extra };
 }
 
-export function startMypi({ agent, cwd, extraArgs = [], env = {} }) {
+export function startMypi({ agent, cwd, extraArgs = [], env = {}, answer }) {
 	mkdirSync(join(agent.root, "sessions"), { recursive: true });
 	return startPi({
+		answer,
 		cwd: cwd ?? agent.root,
 		env: testEnv({ ...agent.env, ...env }),
 		args: ["--no-extensions", "--no-mcp", "-e", REPO_DIR, ...extraArgs, "--session-dir", join(agent.root, "sessions")],

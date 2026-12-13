@@ -177,7 +177,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 
 		pi.registerTool({
 			name: TOOL,
-			label: "Update goal",
+			label: "Goal update",
 			description: UPDATE_DESCRIPTION,
 			parameters: UpdateParams,
 			defaultActive: false,

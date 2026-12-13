@@ -2,7 +2,8 @@
 
 **Pi, as a full coding harness.** [Pi](https://pi.dev) is a fine minimal agent: four tools
 (`read`, `bash`, `edit`, `write`) and an extension API. What it lacks is what Claude Code and Codex
-give their models: web search, subagents, background commands, goals and a todo list. mypi adds
+give their models: web search, subagents, background and interactive commands, goals and a todo
+list. mypi adds
 them, as one Pi package.
 
 ## Why another one
@@ -10,7 +11,7 @@ them, as one Pi package.
 Pi's popular plugins fill these gaps, but they were hard to rely on with today's models:
 
 - **They cost context.** With them, a session's first request was ~7.1k tokens. With mypi it is
-  ~3.6k (Pi alone: ~1.3k).
+  ~3.9k (Pi alone: ~1.3k).
 - **They work differently from what models are trained on.** Pi's todo plugins edit items by id.
   Codex, Claude Code and DeepSeek Harness send the whole list every time, which models know and
   which cannot drift.
@@ -42,9 +43,10 @@ Design and rules: [DESIGN.md](DESIGN.md).
 |---|---|
 | Web search and fetch, like Claude Code's `WebSearch` and `WebFetch`; search goes through your own OpenAI Responses endpoint | `web_search`, `web_fetch` |
 | Subagents, like Claude Code's and Codex's: same harness, background, fork, worktree | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
-| Goals, like Codex's and Claude Code's `/goal`: work across turns until done | `/goal`; `update_goal` only while a goal runs |
+| Goals, like Codex's and Claude Code's `/goal`: work across turns until done | `/goal`; `goal_update` only while a goal runs |
 | Todo list, whole-list like Codex and Claude Code | `todo_write` |
 | Background shell commands, like Claude Code's: notified when they end | `bash` gains `run_in_background` |
+| Interactive commands, like Codex's: prompts, logins, REPLs in a terminal (Linux); you type secrets with `/tasks send` | `bash` gains `tty`; `task_send` |
 | Guard against forced `rm`, like Codex, plus one rule on irreversible actions | none (checks every `bash` command) |
 
 ## Install, update, remove

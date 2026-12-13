@@ -2,7 +2,8 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
-export function startPi({ args = [], env = {}, cwd }) {
+/** `answer(event)` may return a value for an input dialog; otherwise every dialog is declined. */
+export function startPi({ args = [], env = {}, cwd, answer }) {
 	const child = spawn("pi", ["--mode", "rpc", ...args], {
 		cwd,
 		env: { ...process.env, ...env },
@@ -17,7 +18,9 @@ export function startPi({ args = [], env = {}, cwd }) {
 		try { event = JSON.parse(line); } catch { return; }
 		// RPC mode has no UI: decline dialogs so a plugin never blocks on one.
 		if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
-			child.stdin.write(JSON.stringify({ type: "extension_ui_response", id: event.id, cancelled: true }) + "\n");
+			const value = answer?.(event);
+			const response = value === undefined ? { cancelled: true } : { value };
+			child.stdin.write(JSON.stringify({ type: "extension_ui_response", id: event.id, ...response }) + "\n");
 		}
 		events.push(event);
 		for (const waiter of waiters) waiter();

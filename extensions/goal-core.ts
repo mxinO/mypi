@@ -10,7 +10,7 @@ export const MAX_IDLE_LAPS = 3;
 
 // The model-facing text. Reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with the
 // same care.
-export const GOAL_TOOL = "update_goal";
+export const GOAL_TOOL = "goal_update";
 /** Goal messages to the model (the state entries are GOAL_KIND). */
 export const GOAL_MESSAGE_KIND = "mypi-goal-message";
 
@@ -118,7 +118,7 @@ export interface Lap {
 	failed: boolean;
 	/** Tool calls in the lap. */
 	tools: number;
-	/** The model called update_goal in the lap. */
+	/** The model called goal_update in the lap. */
 	updated: boolean;
 }
 

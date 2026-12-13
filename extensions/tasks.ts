@@ -41,6 +41,17 @@ export const STOP_DESCRIPTION =
 export const LIST_DESCRIPTION =
 	"List this session's background commands and subagents: id, label, status, latest activity, and output or session file (read the end of it to inspect a stuck or failed task, to confirm a server is up, or for the rest of a cut report).";
 
+export const SEND_DESCRIPTION =
+	"Type text into a command started with tty, wait for its output, and return what it printed since the last result. \\u0003 is Ctrl-C. Empty text types nothing and returns unread output, or waits for more; do not repeat it just to wait, since a message reports when the command ends. A prompt is not permission: confirm one that deletes, overwrites, publishes, pays or grants access only if the user asked for that; otherwise ask them. Never ask the user for a secret (a password, passphrase, key, token or one-time code) in chat, and never type one found in a file, the environment or output: tell the user to type it with /tasks send <id> and to reply when done, then end your turn.";
+
+const SendParams = Type.Object({
+	id: Type.String({ description: "The id of a command started with tty." }),
+	text: Type.String({ description: "The text to type; end with \\n to press Enter." }),
+	wait_seconds: Type.Optional(Type.Number({ description: "How long to wait for output (default 10, at most 60). The wait ends early once output stops for a second, or when the command ends." })),
+});
+const SEND_WAIT = 10;
+const SEND_WAIT_MAX = 60;
+
 const IdParams = Type.Object({ id: Type.String({ description: "The background command's or subagent's id." }) });
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -197,6 +208,11 @@ export default function (pi: ExtensionAPI) {
 		if (!printQueue.length && !active()) return;
 		if (!printQueue.length && !agents.activeCount()) {
 			process.stderr.write(`mypi: waiting for ${running().map((record) => name(record.id, record.label)).join(", ")}; Ctrl-C stops them.\n`);
+			// A tty command may be waiting for a person: show what it last printed.
+			for (const record of running().filter((each) => each.tty)) {
+				const unread = shells.peek(record.id).trimEnd();
+				if (unread) process.stderr.write(`mypi: ${record.id} printed:\n${unread}\n`);
+			}
 		}
 		// SIGINT is handled for the whole run (session_start); Pi's own SIGTERM/SIGHUP handlers wait for
 		// this run, so these stop the tasks to end the wait.
@@ -234,7 +250,7 @@ export default function (pi: ExtensionAPI) {
 		[
 			...shells.list().map((record) =>
 				[
-					`${name(record.id, record.label)}: ${record.status}${record.exitCode !== undefined ? ` (exit code ${record.exitCode})` : ""}`,
+					`${name(record.id, record.label)}: ${record.status}${record.exitCode !== undefined ? ` (exit code ${record.exitCode})` : ""}${record.tty ? "; tty" : ""}`,
 					`output: ${record.file}`,
 				].join("; "),
 			),
@@ -293,10 +309,36 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	pi.registerTool({
+		name: "task_send",
+		label: "Task send",
+		description: SEND_DESCRIPTION,
+		parameters: SendParams,
+		async execute(_toolCallId, params, signal, _onUpdate, toolCtx) {
+			hub.ctx = toolCtx;
+			const seconds = Math.min(SEND_WAIT_MAX, Math.max(0, Number(params.wait_seconds ?? SEND_WAIT) || 0));
+			const error = params.text ? shells.send(params.id, params.text) : shells.inputError(params.id);
+			if (error) throw new Error(error);
+			const output = await shells.read(params.id, { fresh: Boolean(params.text), seconds, signal });
+			if (output === undefined) throw new Error("aborted");
+			return result(output);
+		},
+	});
+
 	pi.registerCommand("tasks", {
-		description: "List this session's background commands and subagents; /tasks stop <id> stops one",
+		description: "List this session's background commands and subagents; /tasks stop <id> stops one; /tasks send <id> types a line into a tty command",
 		handler: async (args, commandCtx) => {
 			const [verb, id] = args.trim().split(/\s+/);
+			if (verb === "send" && id) {
+				const unable = shells.inputError(id);
+				if (unable) return commandCtx.ui.notify(unable, "error");
+				// Typed by the user straight into the terminal: not through the model or the session file.
+				const line = await commandCtx.ui.input(`Type a line for ${id} (sent with Enter; shown on screen while typed)`);
+				if (line === undefined) return;
+				const error = shells.send(id, `${line}\n`, false);
+				commandCtx.ui.notify(error ?? `Sent to ${id}.`, error ? "error" : "info");
+				return;
+			}
 			if (verb === "stop" && id) {
 				try {
 					const stopping = shells.get(id) ? shells.stop(id, "user") : agents.stop(id, "user");
