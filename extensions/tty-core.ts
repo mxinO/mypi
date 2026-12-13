@@ -215,7 +215,8 @@ export type WaitEnd = "quiet" | "ended" | "timeout" | "aborted";
 
 /**
  * A `tty` command's terminal: cleans its output into the log (`sink`) and keeps what no result has
- * shown yet. Typed text that the terminal echoes stays in the log but is left out of results.
+ * shown yet. Typed text that the terminal echoes is left out of results; a secret's echo is left out
+ * of the log too, since the model may read the log.
  */
 export class Term {
 	readonly cleaner = new LineCleaner();
@@ -230,6 +231,8 @@ export class Term {
 	private lost = false;
 	/** Where typed text was sent, and the echo expected there. */
 	private echo?: { at: number; text: string };
+	/** The rest of a secret's echo, still to be left out of the log. */
+	private hidden = "";
 	/** The unread output as last seen, and when it last changed. */
 	private seen = "";
 	private changes = 0;
@@ -249,10 +252,13 @@ export class Term {
 		this.commit(this.cleaner.flush());
 	}
 
-	/** Marks typed text, whose echo is then left out of results. */
-	typed(text: string) {
+	/** Marks typed text, whose echo is then left out of results (and of the log, for a secret). */
+	typed(text: string, secret = false) {
 		this.flush();
-		this.echo = { at: this.end, text: echoOf(text) };
+		const echo = echoOf(text);
+		this.echo = { at: this.end, text: echo };
+		// Only the text before Enter: the line break stays, so the next line does not join the prompt.
+		this.hidden = secret ? echo.split("\n")[0] : "";
 	}
 
 	/** Takes the unread output, which then counts as read: call only when it goes to the model. */
@@ -328,6 +334,13 @@ export class Term {
 	}
 
 	private commit(out: string) {
+		if (this.hidden && out) {
+			// The echo starts where the log ends (typed() flushed); it may come in pieces.
+			let same = 0;
+			while (same < out.length && same < this.hidden.length && out[same] === this.hidden[same]) same++;
+			this.hidden = same < out.length ? "" : this.hidden.slice(same);
+			out = out.slice(same);
+		}
 		if (!out) return;
 		this.sink(out);
 		this.text += out;

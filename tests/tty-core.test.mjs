@@ -109,6 +109,21 @@ test("results show unread output once, without the echo of typed text", () => {
 	assert.equal(t.term.take().text, "^C\n");
 });
 
+test("a secret's echo is left out of the log too, even when it comes in pieces", () => {
+	const t = term();
+	t.term.push("Code: ");
+	t.term.typed("123456\n", true);
+	t.term.push("123");
+	t.term.flush();
+	t.term.push("456\r\nWelcome\r\n");
+	assert.equal(t.log, "Code: \nWelcome\n");
+	assert.equal(t.term.take().text, "Code: \nWelcome\n");
+	// Output that is not the echo is kept whole.
+	t.term.typed("abc\n", true);
+	t.term.push("ab-oops\r\n");
+	assert.equal(t.log, "Code: \nWelcome\n-oops\n");
+});
+
 test("output not taken stays unread, and a flood keeps only the newest", () => {
 	const t = term();
 	t.term.push("a\r\n");

@@ -24,7 +24,7 @@ const moveAfterMs = (Number(process.env.MYPI_TEST_MOVE_SECONDS) || MOVE_MINUTES 
 const BACKGROUND_PARAM = "Start the command in the background and return at once; only when you can continue without its result.";
 // Not yet reviewed by other model families.
 const TTY_PARAM =
-	"Run the command in a terminal with its input open, so task_send can answer its prompts; the result shows its first output. Implies run_in_background. Only for commands that need input or a terminal.";
+	"Run the command in a terminal with its input open, so task_send can answer its prompts. Only for commands that prompt for input, such as a login, an installer or a REPL; not for full-screen programs such as editors. Implies run_in_background; the result shows its first output.";
 /** How long a `tty` command's start waits for its first output. */
 const TTY_START_SECONDS = 10;
 
@@ -203,8 +203,10 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 				const startedText = async ({ id, file }: { id: string; file: string }) => {
 					if (!tty) return text(`Started background command ${id}; its output is written to ${file}, and a message reports when it ends.`);
 					const first = await shells.read(id, { fresh: false, seconds: TTY_START_SECONDS, signal });
-					const line = `Started background command ${id} in a terminal; type into it with task_send. Its output is written to ${file}, and a message reports when it ends.`;
-					return text(first ? `${line}\n\n${first}` : line);
+					if (!first) return text(`Started background command ${id} in a terminal; type into it with task_send. Its output is written to ${file}, and a message reports when it ends.`);
+					// The first result already says when the command ended, so no message follows.
+					if (shells.get(id)?.status !== "running") return text(`Ran ${id} in a terminal; its output is in ${file}.\n\n${first}`);
+					return text(`Started background command ${id} in a terminal; type into it with task_send. Its output is written to ${file}, and a message reports when it ends.\n\n${first}`);
 				};
 				try {
 					const result = await definition.execute(toolCallId, input, signal, onUpdate, ctx);

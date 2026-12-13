@@ -1,7 +1,7 @@
 # Interactive commands: design
 
 Status: approved and built (`extensions/tty-core.ts`, `extensions/tty.ts`, `shell-core.ts`, `shell.ts`,
-`tasks.ts`). The model-facing text is not yet reviewed by other model families.
+`tasks.ts`). The model-facing text is in review by several model families.
 
 ## Problem
 
@@ -67,11 +67,14 @@ the first output in its start result, and `task_send`.
 ### 1. `bash` gains `tty`
 
 ```
-tty: boolean  "Run the command in a terminal and keep its input open, so task_send can answer
-               prompts. Implies run_in_background. Only for commands that need input or a terminal."
+tty: boolean  "Run the command in a terminal with its input open, so task_send can answer its
+               prompts. Only for commands that prompt for input, such as a login, an installer or
+               a REPL; not for full-screen programs such as editors. Implies run_in_background; the
+               result shows its first output."
 ```
 
-(Wording is a draft; it goes through the usual review by several model families.)
+The code holds the current wording (`TTY_PARAM` in `shell.ts`, `SEND_DESCRIPTION` in `tasks.ts`,
+`ttyNotes` in `shell-core.ts`).
 
 A `tty` command is a background command (same id, output file, `task_list`, `task_stop`, exit
 message, `timeout`), with three differences:
@@ -197,7 +200,8 @@ task_send {id, text, wait_seconds?}
 The start result and `task_send` return the command's **unread** output: everything since the last
 result, so nothing that arrives between calls is lost. Rules:
 
-- The terminal echoes typed text. The echo stays in the file but is left out of the result, and
+- The terminal echoes typed text. The echo of the agent's sends stays in the file (a `/tasks send`
+  line's does not; see Secrets) but is left out of the result, and
   does not count as output for the wait, so a program that answers after 1 s is still waited for.
   It is matched as a prefix of the cleaned output (`\r` as `\n`), after applying the sent text's
   own backspaces; whatever does not match (a program that echoes by itself, output mixed in, a
@@ -225,15 +229,19 @@ sent again, as with a command the agent stopped itself; if that result did not r
 
 Text the agent sends is in the transcript and goes to the model provider. So:
 
-- The tool description says never to ask for a password, token or code in chat, and never to type
-  one the user did not give for that purpose.
+- The tool description says never to ask for a password, token or one-time code in chat, and
+  never to type one found in a file, the environment or output; the agent tells the user to type it
+  with `/tasks send <id>` and ends its turn. It also says a prompt is not permission: the agent
+  confirms one that deletes, overwrites, publishes or grants access only if the user asked for that.
+- Results label the program's output as data, not instructions, and not from the user, as other
+  command output in mypi is.
 - The user types secrets directly: `/tasks send <id>` asks for a line (`ctx.ui.input`) and writes
   it to the command's terminal, not through the model or the session file. It plays the part of
   Claude Code's `! <command>` and DeepSeek Harness's `control=user`. `ui.input` does not mask, so
   the text is visible on screen while typed; the description says so. At a prompt with echo off (a
-  password prompt) the typed text is in no output. At a prompt that echoes, it is in the output
-  file; the agent's next result leaves the echo out when it matches what was typed, as for the
-  agent's own sends. A user send does not wake the agent; the command's end does.
+  password prompt) the typed text is in no output. At a prompt that echoes (a one-time code), the
+  echo of the user's line is left out of the output file as well as the results, since the agent
+  may read the file; the agent's own sends stay in the file. A user send does not wake the agent; the command's end does.
 - A program that turns echo off keeps it off: what the user or agent types there is not in the
   output.
 - `/tasks send` works in the TUI and over RPC, where Pi runs `/name` commands even while the agent
@@ -264,8 +272,8 @@ visible. Ctrl-C ends the run as now.
 ### Context cost
 
 One boolean on `bash` and one tool with three parameters, whose description carries the secrets
-rule and the `/tasks send` pointer: about 270 tokens on every request (1,085 characters of schema
-and description; the README's first-request figure includes them). Codex adds two tools and DeepSeek Harness
+rule, the confirmation rule and the `/tasks send` pointer: about 300 tokens on every request
+(about 1,200 characters of schema and description; the README's first-request figure includes them). Codex adds two tools and DeepSeek Harness
 six for the same job.
 
 `tty` is in `bash`'s schema everywhere; where it cannot run (not Linux, or no `script`), a call

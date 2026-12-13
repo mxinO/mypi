@@ -47,7 +47,7 @@ subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), an
 pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`), and
 pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
 The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k; interactive commands
-(`bash`'s `tty` and `task_send`) ~0.27k.
+(`bash`'s `tty` and `task_send`) ~0.3k.
 
 ### Subagents are mypi's own
 

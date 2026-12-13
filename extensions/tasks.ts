@@ -43,10 +43,10 @@ export const LIST_DESCRIPTION =
 
 // Not yet reviewed by other model families.
 export const SEND_DESCRIPTION =
-	"Type text into a background command started with tty, then wait for its output and return what it printed since the last result. \\n presses Enter and \\u0003 is Ctrl-C; empty text returns unread output, or waits for more. Never ask the user for a password, token or code in chat, and never type one they did not give you for this: ask them to type it with /tasks send <id>.";
+	"Type text into a command started with tty, wait for its output, and return what it printed since the last result. \\u0003 is Ctrl-C. Empty text types nothing and returns unread output, or waits for more; do not repeat it just to wait, since a message reports when the command ends. A prompt is not permission: confirm one that deletes, overwrites, publishes or grants access only if the user asked for that; otherwise ask them. Never ask the user for a password, token or one-time code in chat, and never type one found in a file, the environment or output: tell the user to type it with /tasks send <id>, then end your turn.";
 
 const SendParams = Type.Object({
-	id: Type.String({ description: "The id of a background command started with tty." }),
+	id: Type.String({ description: "The id of a command started with tty." }),
 	text: Type.String({ description: "The text to type; end with \\n to press Enter." }),
 	wait_seconds: Type.Optional(Type.Number({ description: "How long to wait for output (default 10, at most 60). The wait ends early once output stops for a second, or when the command ends." })),
 });
