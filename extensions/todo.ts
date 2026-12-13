@@ -27,7 +27,7 @@ export default function (pi: ExtensionAPI) {
 		name: "todo_write",
 		label: "Todos",
 		description:
-			"Plan multi-step work and keep it on track; skip it for trivial tasks. Write the todos before you start, then update the list as steps finish or the plan changes. Normally one todo is in_progress; several only while work runs concurrently. Mark a todo completed only when it is fully done, not when it failed or is partial.",
+			"Plan work of three or more steps, or several tasks the user gives at once, and keep it on track; skip it for trivial work. Write the todos before you start, then update the list as steps finish or the plan changes. Normally one todo is in_progress; several only while work runs concurrently. Mark a todo completed only when it is fully done, not when it failed or is partial.",
 		parameters: Params,
 
 		async execute(_toolCallId, { todos }) {

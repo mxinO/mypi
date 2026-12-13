@@ -1,11 +1,12 @@
 // mypi's scheduled prompts: a prompt that starts a turn in this session at a cron time, once or
-// repeatedly. Set by the user with `/schedule`, or by the model with `schedule_create` and the user's
-// confirmation; listed and deleted with the task tools (tasks.ts registers this and owns those).
+// repeatedly. Set by the user with `/schedule`, or by the model with `schedule_create` (the user is
+// shown each one); listed and deleted with the task tools (tasks.ts registers this and owns those).
 // Design: docs/scheduled-prompts.md. Pure rules and the model-facing text live in schedule-core.ts.
 //
-// Interactive TUI only: an RPC host may run several processes on one session file, and each would
-// fire every schedule; print and JSON mode end when the run settles. Elsewhere saved schedules are
-// listed but never fired or changed.
+// In the interactive TUI, and in RPC mode when the host sets MYPI_SCHEDULES=1. That host keeps the
+// process running while it has schedules and runs one process per session file (two would each fire
+// every schedule). Print and JSON mode end when the run settles. Elsewhere saved schedules are listed
+// but never fired or changed.
 //
 // Tests: MYPI_TEST_SCHEDULE_CLOCK names a file holding a clock offset in ms; it enables schedules in
 // any mode, moves their clock by the offset, and re-arms the timer every 200 ms.
@@ -34,6 +35,7 @@ const NOTE_KIND = "mypi-schedule-note";
 /** The custom message type of a delivered prompt. */
 export const SCHEDULED_PROMPT_KIND = "mypi-scheduled-prompt";
 const TEST_CLOCK = process.env.MYPI_TEST_SCHEDULE_CLOCK;
+const HOSTED = process.env.MYPI_SCHEDULES === "1";
 const clock = () => Date.now() + (TEST_CLOCK ? Number(readFileSync(TEST_CLOCK, "utf8")) || 0 : 0);
 /** The timer wakes at least this often: Node's timers drift across a suspended machine. */
 const REARM_MS = TEST_CLOCK ? 200 : 60_000;
@@ -49,6 +51,8 @@ const CreateParams = Type.Object({
 export interface ScheduleHost {
 	/** Whether this session is a subagent (decided at session_start). */
 	child(): boolean;
+	/** Called after the schedules change (one made, run, or removed). */
+	changed?(): void;
 }
 
 /** What tasks.ts needs: the schedules to list, and deletion for task_stop and `/tasks stop`. */
@@ -56,6 +60,8 @@ export interface ScheduleList {
 	/** Messages with cancelled deliveries replaced, as requests carry them (for a forked subagent's seed). */
 	rewrite(messages: any[]): any[];
 	list(): ScheduleRecord[];
+	/** The ids of the model's schedules made at or after `since` that can fire here; none when inactive. */
+	pending(since: number | undefined): string[];
 	/**
 	 * Deletes one: a message for the caller, or undefined when there is no schedule by that id. When the
 	 * user deletes one (`/tasks stop`), the model is told with the user's next message.
@@ -65,7 +71,7 @@ export interface ScheduleList {
 
 export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): ScheduleList {
 	let ctx: ExtensionContext | undefined;
-	// Whether schedules fire and change here (the TUI, or the test switch), and whether the tool is in.
+	// Whether schedules fire and change here (the TUI, a host's RPC, or the test switch), and whether the tool is in.
 	let active = false;
 	let registered = false;
 	// A run is going: from agent_start to agent_settled.
@@ -101,6 +107,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	};
 	const schedules = new Schedules({ persist: (record) => pi.appendEntry(SCHEDULE_KIND, record), now: clock, notice: (notice) => announce(notice) });
 	const status = () => {
+		host.changed?.();
 		if (!ctx || !active) return;
 		const count = schedules.list().length;
 		const next = schedules.nextDue();
@@ -148,15 +155,11 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		arm();
 	}
 
-	function create(input: { cron: string; recurring: boolean; prompt: string; by: "user" | "model" }, confirmed?: (draft: ScheduleRecord) => Promise<boolean>) {
-		const draft = schedules.draft(input);
-		return (async () => {
-			if (confirmed && !(await confirmed(draft))) return undefined;
-			const record = schedules.add(draft);
-			status();
-			arm();
-			return record;
-		})();
+	function create(input: { cron: string; recurring: boolean; prompt: string; by: "user" | "model" }) {
+		const record = schedules.add(schedules.draft(input));
+		status();
+		arm();
+		return record;
 	}
 
 	function register() {
@@ -167,21 +170,11 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 			label: "Schedule",
 			description: CREATE_DESCRIPTION,
 			parameters: CreateParams,
-			async execute(_toolCallId, params, signal, _onUpdate, toolCtx) {
+			async execute(_toolCallId, params, _signal, _onUpdate, toolCtx) {
 				ctx = toolCtx;
-				const record = await create({ cron: params.cron, recurring: params.recurring, prompt: params.prompt, by: "model" }, (draft) =>
-					toolCtx.ui.confirm(
-						"Schedule this prompt?",
-						[
-							`${draft.recurring ? "Recurring" : "Once"}: "${draft.cron}" (local time); next run ${localTime(new Date(draft.next!))}.`,
-							draft.recurring ? "It ends after 30 days; /tasks stop deletes it." : "/tasks stop deletes it.",
-							"",
-							draft.prompt,
-						].join("\n"),
-						{ signal },
-					),
-				);
-				if (!record) return result(scheduleTexts.declined);
+				const record = create({ cron: params.cron, recurring: params.recurring, prompt: params.prompt, by: "model" });
+				// No confirmation, as in Claude Code; the user is shown every schedule the model makes.
+				notify(scheduleNotices.created(record));
 				return result(scheduleTexts.created(record, clock()));
 			},
 		});
@@ -197,8 +190,8 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 				const match = /^(?:(once)\s+)?(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(\S[\s\S]*)$/.exec(text);
 				if (!match) return commandCtx.ui.notify("Usage: /schedule [once] <minute hour day month weekday> <prompt>", "error");
 				try {
-					const record = await create({ cron: match[2]!, recurring: !match[1], prompt: match[3]!.trim(), by: "user" });
-					commandCtx.ui.notify(scheduleTexts.created(record!, clock()), "info");
+					const record = create({ cron: match[2]!, recurring: !match[1], prompt: match[3]!.trim(), by: "user" });
+					commandCtx.ui.notify(scheduleTexts.created(record, clock()), "info");
 				} catch (error) {
 					commandCtx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 				}
@@ -209,7 +202,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	pi.on("session_start", (_event, startCtx) => {
 		ctx = startCtx;
 		const child = host.child();
-		active = !child && (startCtx.mode === "tui" || TEST_CLOCK !== undefined);
+		active = !child && (startCtx.mode === "tui" || (startCtx.mode === "rpc" && HOSTED) || TEST_CLOCK !== undefined);
 		if (active) {
 			register();
 			// Declared for the whole session, like goal_update: a changing tool list misses the prompt cache.
@@ -292,9 +285,16 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	return {
 		rewrite,
 		list: () => schedules.list(),
+		pending: (since) =>
+			active && since !== undefined
+				? schedules
+						.list()
+						.filter((record) => record.by === "model" && record.next !== undefined && record.createdAt >= since)
+						.map((record) => record.id)
+				: [],
 		remove(id, by) {
 			if (!schedules.get(id)) return undefined;
-			if (!active) return `Schedules are deleted only in the interactive TUI; ${id} was kept.`;
+			if (!active) return scheduleTexts.inactive(id);
 			cancel(id);
 			schedules.remove(id);
 			if (by === "user") tell(scheduleTexts.deletedByUser(id));
