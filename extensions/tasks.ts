@@ -108,7 +108,7 @@ export default function (pi: ExtensionAPI) {
 		hub.owner = ctx.sessionManager.getSessionId();
 		oneShot = ctx.mode === "print" || ctx.mode === "json";
 		const child = pi.getFlag(CHILD_FLAG) === true;
-		if (!child) registerBash();
+		if (!child) registerBash(ctx);
 		// Pi's print mode has no SIGINT handler, and commands run in their own process groups, so Ctrl-C
 		// would end Pi and leave them running: kill them first, then let the default handler end Pi.
 		if (oneShot && !child && !onInterrupt) {

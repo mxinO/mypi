@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { RULE } from "../extensions/command-guard.ts";
+import { GIT_RULE, RULE } from "../extensions/command-guard.ts";
+import { dateText } from "../extensions/context.ts";
 import { BASH_NOTE } from "../extensions/shell-core.ts";
 import { makeAgentDir, probe, systemPrompt } from "./helpers/probe.mjs";
 
@@ -50,6 +51,12 @@ test("todo_write adds nothing to the system prompt (its guidance is in the tool 
 });
 test("the destructive-command rule is in the system prompt", () => {
 	assert.ok(prompt.includes(`- ${RULE}`), "extensions/command-guard.ts adds its rule to <rules>");
+});
+test("the git rule is in the system prompt", () => {
+	assert.ok(prompt.includes(`- ${GIT_RULE}`), "extensions/command-guard.ts adds its git rule to <rules>");
+});
+test("today's date is a section of the system prompt", () => {
+	assert.ok(prompt.includes(`<date>\n${dateText()}\n</date>`), "extensions/context.ts adds the date");
 });
 test("agent offers no model choice unless settings list the subagent models", () => {
 	assert.equal(loaded.agent.properties.model, undefined);

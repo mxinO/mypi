@@ -174,6 +174,43 @@ even in their most permissive modes, keep two layers, and `extensions/command-gu
 Both texts were reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini. The unit
 tests port Codex's cases; the live test checks the block on Gemini, Claude and GPT.
 
+A second rule (~55 tokens) carries the git manners both references state: commit, amend, branch or
+push only when asked; leave changes the agent did not make; keep git config and hooks. It is
+guidance only: nothing blocks a commit. The new texts here and below were reviewed in three rounds by
+Claude Sonnet, Claude Fable, GPT and Gemini.
+
+### What Claude Code and Codex tell the model and Pi does not
+
+Four small gaps, each closed as the references close it:
+
+- **Today's date** (`extensions/context.ts`, ~15 tokens): Pi's prompt has none, so "the current
+  year" in `web_search`'s description had nothing to refer to. It is a system-prompt section
+  (`<date>`) holding the day of the session's first run, and it does not change: a new day is told
+  in a hidden message at the end of the conversation, as Claude Code and Codex do (see "Prompt
+  cache").
+- **An interrupt note** (`extensions/context.ts`): Pi drops a reply cut off by Esc from the model's
+  context and says nothing, so the model cannot tell an interrupt from a finished turn. After Esc in
+  the TUI, a hidden message (~60 tokens), modelled on Codex's `<turn_aborted>`, waits for the next
+  request; it starts no run. Only the TUI: elsewhere an abort is a host's, a parent's
+  `agent_send` interrupt or Pi's shutdown, as for goals.
+- **Read before edit** (`extensions/file-guard.ts`, no tokens until it blocks): Claude Code's
+  check. `edit` and `write` refuse an existing file not read in this session, or changed after the
+  model last read or wrote it (device, inode, size and modification time, as Pi's own
+  `getFileRevision`), so an edit from a stale view does not undo someone else's change. A read's
+  version is taken before it runs, so a change made meanwhile is not taken as read. A new file
+  needs no read. Each session keeps its own record in memory, so a file a subagent changed is
+  read again, and so is every file after `/resume` or a subagent's next run.
+- **Shell functions** (`extensions/shell-snapshot.ts`): Pi runs `bash -c`, which reads no startup
+  file, so `conda activate` or `module load` fail. Like Codex's shell snapshot, the functions of
+  the user's interactive login shell are captured once per process in the background (10 s limit,
+  stdin closed, own process group), checked to load cleanly, and loaded before each command of
+  mypi's `bash` (~3 ms for ~65 KB). Only functions: exports already reach commands, and aliases
+  would change what a command means (`rm -i`). `command_not_found_handle` is left out, and
+  `extglob` stays on, since bash-completion's functions need it. Only bash. Subagents keep Pi's
+  plain bash. As in Codex, the capture runs the startup files: a daemon they start in its own
+  session (`eval $(ssh-agent)`) outlives it, and functions that read variables (`$CONDA_EXE`) work
+  only if Pi was started from a shell that set them.
+
 ### Background commands are mypi's own
 
 pi-background-tasks sent its notification once (lost on Esc, `clear_queue` or the end of a run;
@@ -296,6 +333,34 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
 - **Replaced package:** a standalone `pi-web-access` package entry is superseded, since its tools
   would clash with ours.
 
+### Prompt cache
+
+Providers cache a request's prefix, so a request that only appends to the last one reads the
+conversation from the cache. Pi keeps its transcript append-only: a later prompt or tool change is
+a new system message, and an aborted reply is always left out. Models marked as taking system
+messages mid-conversation (`compat.supportsMidConvoSystemMessages`: in Pi's catalog, current
+Claude, GPT-5.4 and later, Kimi K2.6 and later, some DeepSeek models) get that message where it is. For all others, the
+default, including custom `models.json` entries, older and local models and every Gemini model, the
+request is rebuilt with the current prompt and tools at its head, so any change to them misses
+the cache for the whole conversation. mypi therefore keeps the prompt and tool list fixed during a
+session:
+
+- Rules, tool descriptions and the subagent note are constant; the `bash` override and the
+  subagent-model enum are registered at session start, before the first request.
+- The date section keeps the first run's day (above); the interrupt note and a new day are
+  appended messages.
+- The file guard and the shell snapshot change no request.
+
+Two known exceptions:
+- `goal_update` is active only while a goal runs, so starting and ending a goal each change the
+  tool list.
+- When a re-sent task notification meets its original in one request, the `context` handler drops
+  the earlier copy so the request still ends with the message that started the run. That is rare:
+  it needs Esc or `clear_queue` while the original was queued.
+
+Compaction rewrites the conversation by design, and Pi's own MCP and tool-search extensions may
+change the tool list when servers or tools change.
+
 ## What is in v1
 
 | Gap | Plugin (pinned) | Narrowing |
@@ -305,6 +370,7 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
+| Date, interrupt note, read before edit, shell functions | mypi's `extensions/context.ts`, `file-guard.ts`, `shell-snapshot.ts` | See "What Claude Code and Codex tell the model and Pi does not". |
 
 Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1; the offline tests pass on 1.10.0.
 

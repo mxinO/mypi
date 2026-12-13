@@ -253,16 +253,12 @@ export function responseOf(body: string): any {
 	return response;
 }
 
-/** A source URL without the `utm_source=openai` tag the service adds. */
-export function cleanUrl(raw: string): string {
-	try {
-		const url = new URL(raw);
-		if (url.searchParams.get("utm_source") === "openai") url.searchParams.delete("utm_source");
-		return url.toString();
-	} catch {
-		return raw;
-	}
-}
+/**
+ * `text` without the `utm_source=openai` tag the service adds to the URLs it cites (in the source
+ * list, and inline in the answer). Removed as text, so the rest of a URL stays byte for byte.
+ */
+export const cleanUrl = (text: string): string =>
+	text.replace(/([?&])utm_source=openai(?![\w%~-]|\.[\w%~-])(&?)/g, (_, separator: string, next: string) => (next ? separator : ""));
 
 /** The text of a response's `message` items. */
 export function answerOf(response: any): string {
@@ -271,7 +267,8 @@ export function answerOf(response: any): string {
 		if (item?.type !== "message" || !Array.isArray(item.content)) continue;
 		for (const part of item.content) if (part?.type === "output_text" && typeof part.text === "string") parts.push(part.text);
 	}
-	return parts.join("\n\n").trim();
+	// The answer cites inline too, as markdown links carrying the same tag.
+	return cleanUrl(parts.join("\n\n").trim());
 }
 
 /** A web search response's answer and sources: cited ones first, then those the search returned. */

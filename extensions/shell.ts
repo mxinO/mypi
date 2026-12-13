@@ -14,6 +14,7 @@ import { createBashToolDefinition, createLocalBashOperations, getShellConfig } f
 import { Type } from "typebox";
 import { cliPath } from "./agent-helpers.ts";
 import { BASH_NOTE, type Exit, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
+import { snapshotFunctions, withFunctions } from "./shell-snapshot.ts";
 import { prepareTty, type TtyRun, ttyUnavailable } from "./tty.ts";
 
 /** Output a foreground command keeps in memory, so a moved command's file starts with it. */
@@ -59,6 +60,14 @@ export function outputDir(ctx: ExtensionContext): string {
 	return dir;
 }
 
+type Snapshot = { load?: string };
+/**
+ * The line that loads the user's shell functions, by shell, once captured. Taken once per process
+ * (Pi re-creates extensions on /new, /resume and /fork), in the background: commands that run before
+ * it is ready run without it.
+ */
+const snapshots = new Map<string, Snapshot>();
+
 /** How Pi's shell operations ended a command that did not return an exit code. */
 function exitOf(error: unknown): Exit {
 	const message = error instanceof Error ? error.message : String(error);
@@ -74,12 +83,30 @@ const text = (line: string) => ({ content: [{ type: "text" as const, text: line 
  * are readable only then), and not in subagents.
  */
 export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string) {
-	return () => {
+	return (ctx: ExtensionContext) => {
 		const settings = pi.getSettings() as { shellPath?: string; shellCommandPrefix?: string };
 		const shellPath = settings.shellPath ? cliPath(settings.shellPath) : undefined;
-		const commandPrefix = settings.shellCommandPrefix;
 		const local = createLocalBashOperations({ shellPath });
-		const base = createBashToolDefinition(process.cwd(), { shellPath, commandPrefix });
+		const base = createBashToolDefinition(process.cwd(), { shellPath, commandPrefix: settings.shellCommandPrefix });
+		// A missing custom shell fails each command with Pi's own error; it must not fail session start.
+		let shell: string | undefined;
+		try {
+			shell = getShellConfig(shellPath).shell;
+		} catch {
+			shell = undefined;
+		}
+		// A failed capture (or an unusable output directory) leaves commands as Pi runs them.
+		if (shell && !snapshots.has(shell)) {
+			const login = shell;
+			const snapshot: Snapshot = {};
+			snapshots.set(login, snapshot);
+			void Promise.resolve()
+				.then(() => snapshotFunctions(login, join(outputDir(ctx), "functions.sh")))
+				.then(
+					(load) => void (snapshot.load = load),
+					() => undefined,
+				);
+		}
 
 		pi.registerTool({
 			...base,
@@ -198,6 +225,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					});
 				};
 
+				const commandPrefix = withFunctions(shell ? snapshots.get(shell)?.load : undefined, settings.shellCommandPrefix);
 				const definition = createBashToolDefinition(ctx.cwd, { shellPath, commandPrefix, operations });
 				const startedText = async ({ id, file }: { id: string; file: string }) => {
 					if (!tty) return text(`Started background command ${id}; its output is written to ${file}, and a message reports when it ends.`);
