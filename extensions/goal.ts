@@ -87,11 +87,13 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		pi.appendEntry(GOAL_KIND, next ?? { cleared: true, updatedAt: Date.now() });
 		status();
 	};
-	// The tool is on only while a goal runs: switched when a goal starts or ends, never on pause/resume.
-	const tool = (on: boolean) => {
+	// The tool stays on, goal or not: switching it on and off would change the tool list at the head of
+	// the request, a prompt-cache miss for the whole conversation on most models. Without an active goal
+	// it refuses (goalTexts.noGoal). A session saved while it was off restores without it: switched on
+	// at session start, before any request.
+	const tool = () => {
 		const active = pi.getActiveTools();
-		if (on === active.includes(TOOL)) return;
-		pi.setActiveTools(on ? [...active, TOOL] : active.filter((name) => name !== TOOL));
+		if (!active.includes(TOOL)) pi.setActiveTools([...active, TOOL]);
 	};
 	const resetCounters = () => {
 		counters.failed = 0;
@@ -151,7 +153,6 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 						const next: Goal = { goalId: randomUUID(), objective: command.objective, status: "active", laps: 0, updatedAt: now };
 						resetCounters();
 						save(next);
-						tool(true);
 						return announce(next, commandCtx);
 					}
 					case "pause":
@@ -163,13 +164,11 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 						const next = withStatus(goal, "active", undefined, now);
 						resetCounters();
 						save(next);
-						tool(true);
 						return announce(next, commandCtx);
 					}
 					case "clear":
 						if (!goal) return report(commandCtx, describe(goal), "info");
 						save(undefined);
-						tool(false);
 						return;
 				}
 			},
@@ -180,7 +179,6 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 			label: "Goal update",
 			description: UPDATE_DESCRIPTION,
 			parameters: UpdateParams,
-			defaultActive: false,
 			async execute(_toolCallId, params) {
 				const text = (line: string) => ({ content: [{ type: "text" as const, text: line }], details: {} });
 				if (goal?.status !== "active") throw new Error(goalTexts.noGoal);
@@ -189,7 +187,6 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 				lap.updated = true;
 				const next = params.status as GoalStatus;
 				save(withStatus(goal, next, params.summary.trim() || undefined, Date.now()));
-				if (next !== "paused") tool(false);
 				return text(goalTexts.marked(next));
 			},
 		});
@@ -208,6 +205,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		enabled = !host.child();
 		if (!enabled) return;
 		register();
+		tool();
 		restore(startCtx, event.reason === "fork");
 	});
 	pi.on("session_tree", (_event, treeCtx) => {
@@ -260,7 +258,6 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		if (reason) {
 			const ended = withStatus(goal, "blocked", reason, Date.now());
 			goal = ended;
-			tool(false);
 			status();
 			return {
 				entries: [

@@ -40,14 +40,15 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~0.8k | ~3.1k | ~3.9k |
+| mypi | ~0.8k | ~3.4k | ~4.2k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
 subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and
 pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`), and
 pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
 The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k; interactive commands
-(`bash`'s `tty` and `task_send`) ~0.3k.
+(`bash`'s `tty` and `task_send`) ~0.3k; `goal_update` ~0.27k, offered in every request so the tool list
+never changes (see "Prompt cache").
 
 ### Subagents are mypi's own
 
@@ -82,7 +83,9 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   costs ~150 MB and ~0.5 s. The runtime is disposed after every run, which runs `session_shutdown`,
   so the child's MCP servers and timers stop. A child keeps Pi's plain foreground `bash` (no
   `run_in_background`, no move): its final answer ends it, and it is told so. Tasks and
-  messages are sent as text: a leading `/` is not a command.
+  messages are sent as text: a leading `/` is not a command. A child compacts like any Pi session
+  (the user's `compaction` settings; on by default), before a request that would pass the
+  threshold and after a context overflow, so a long task continues in a full window.
 - **Every end is reported once.** Each run of a child is one function that ends in one settle step:
   it sets the final status (`done`, `failed`, `stopped`) and sends at most one notification, a
   `mypi-agent` message that starts the parent's next turn when idle and joins the current run as a
@@ -270,7 +273,7 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 |---|---|---|---|
 | Set, clear | `/goal <objective>`, `/goal clear` | `/goal`; `create_goal` when the user asks | `/goal <objective>` (`/goal set …` for one starting with a verb), `/goal clear` |
 | Pause, resume | no | the user; the model only at the user's request | `/goal pause [reason]`, `/goal resume`; the model only at the user's explicit request |
-| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `goal_update` (complete, blocked, paused), active only while a goal runs |
+| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `goal_update` (complete, blocked, paused), always offered; refused without an active goal |
 | Stuck | ? | the model marks `blocked` after 3 turns of one blocker | the same, plus 3 idle or 3 failed laps end it `blocked` |
 | Budget | no | optional token budget | none (`/goal` shows laps) |
 
@@ -288,8 +291,11 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   has carried the current one, so a call meant for a replaced goal cannot end the new one.
 - **Esc** pauses the goal in the TUI. In RPC, print and JSON an abort leaves it active (an RPC
   host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart).
-- **Tool activation** switches only when a goal starts or ends, never on pause and resume: a change
-  of tools costs one prompt-cache miss on most providers.
+- **The tool is always on**, goal or not, and refuses a call without an active goal. Switching it
+  on and off with the goal changed the tool list at the head of the request, which costs a
+  prompt-cache miss for the whole conversation on most models (see "Prompt cache"); ~0.27k of
+  cached tokens per request is cheaper. A session saved while it was off gets it back at session
+  start, before any request.
 
 ### Web tools are mypi's own
 
@@ -339,24 +345,22 @@ Providers cache a request's prefix, so a request that only appends to the last o
 conversation from the cache. Pi keeps its transcript append-only: a later prompt or tool change is
 a new system message, and an aborted reply is always left out. Models marked as taking system
 messages mid-conversation (`compat.supportsMidConvoSystemMessages`: in Pi's catalog, current
-Claude, GPT-5.4 and later, Kimi K2.6 and later, some DeepSeek models) get that message where it is. For all others, the
-default, including custom `models.json` entries, older and local models and every Gemini model, the
+Claude, GPT-5.4 and later, Kimi K2.6 and later, some DeepSeek models) get that message where it
+is. For all others, the default, including custom `models.json` entries, older and local models and every Gemini model, the
 request is rebuilt with the current prompt and tools at its head, so any change to them misses
 the cache for the whole conversation. mypi therefore keeps the prompt and tool list fixed during a
 session:
 
 - Rules, tool descriptions and the subagent note are constant; the `bash` override and the
   subagent-model enum are registered at session start, before the first request.
+- `goal_update` is offered in every request, goal or not (see "Goals are mypi's own").
 - The date section keeps the first run's day (above); the interrupt note and a new day are
   appended messages.
 - The file guard and the shell snapshot change no request.
 
-Two known exceptions:
-- `goal_update` is active only while a goal runs, so starting and ending a goal each change the
-  tool list.
-- When a re-sent task notification meets its original in one request, the `context` handler drops
-  the earlier copy so the request still ends with the message that started the run. That is rare:
-  it needs Esc or `clear_queue` while the original was queued.
+One known exception: when a re-sent task notification meets its original in one request, the
+`context` handler drops the earlier copy so the request still ends with the message that started
+the run. That is rare: it needs Esc or `clear_queue` while the original was queued.
 
 Compaction rewrites the conversation by design, and Pi's own MCP and tool-search extensions may
 change the tool list when servers or tools change.
