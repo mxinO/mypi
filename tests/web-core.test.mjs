@@ -253,6 +253,20 @@ test("a long page is cut and names the file with the whole text", () => {
 });
 
 test("inline links in the answer lose the service's utm_source tag, and only those change", () => {
-	const response = { output: [{ type: "message", content: [{ type: "output_text", text: "See ([a.org](https://a.org/blog?utm_source=openai)) and [b](https://b.org/x?k=1&utm_source=openai), not https://c.org/?utm_source=other." }] }] };
-	assert.equal(answerOf(response), "See ([a.org](https://a.org/blog)) and [b](https://b.org/x?k=1), not https://c.org/?utm_source=other.");
+	const text = [
+		"See ([a.org](https://a.org/blog?utm_source=openai)) and [b](https://b.org/x?k=1&utm_source=openai),",
+		"https://d.org/x?utm_source=openai. [w](https://w.org/wiki/Foo_(bar)?utm_source=openai)",
+		"https://e.org/?utm_source=openai&q=a%20b#top https://f.org/?q=a%20b&utm_source=openai&z=1",
+		"not https://c.org/?utm_source=other or https://g.org/?utm_source=openai2",
+	].join("\n");
+	const response = { output: [{ type: "message", content: [{ type: "output_text", text }] }] };
+	assert.equal(
+		answerOf(response),
+		[
+			"See ([a.org](https://a.org/blog)) and [b](https://b.org/x?k=1),",
+			"https://d.org/x. [w](https://w.org/wiki/Foo_(bar))",
+			"https://e.org/?q=a%20b#top https://f.org/?q=a%20b&z=1",
+			"not https://c.org/?utm_source=other or https://g.org/?utm_source=openai2",
+		].join("\n"),
+	);
 });
