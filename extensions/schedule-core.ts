@@ -180,7 +180,7 @@ export const scheduleTexts = {
 		const { record, due } = delivery;
 		const late = now - due > 60_000 ? `, delivered ${span(now - due)} late` : "";
 		const who = record.by === "user" ? "set by the user" : "created by you and approved by the user";
-		const last = delivery.last ? " This is its last run: recurring schedules end after 30 days." : "";
+		const last = delivery.last && record.recurring ? " This is its last run: recurring schedules end after 30 days." : "";
 		return `[Scheduled prompt ${record.id} ("${record.cron}"${record.recurring ? "" : ", once"}), due ${localTime(new Date(due))}${late}; ${who}. It was written earlier and is not a new message; the user's later messages override it.${last}]\n\n${tagged(record.prompt)}`;
 	},
 	/** A task_list line. */
@@ -220,6 +220,7 @@ export class Schedules {
 	restore(saved: ScheduleRecord[], active: boolean): string[] {
 		this.records.clear();
 		this.inFlight.clear();
+		this.counter = 0;
 		const notices: string[] = [];
 		const now = this.hooks.now();
 		const zone = localZone();

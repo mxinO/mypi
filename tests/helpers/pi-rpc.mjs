@@ -19,7 +19,7 @@ export function startPi({ args = [], env = {}, cwd, answer }) {
 		// RPC mode has no UI: decline dialogs so a plugin never blocks on one.
 		if (event.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(event.method)) {
 			const value = answer?.(event);
-			const response = value === undefined ? { cancelled: true } : { value };
+			const response = value === undefined ? { cancelled: true } : event.method === "confirm" ? { confirmed: Boolean(value) } : { value };
 			child.stdin.write(JSON.stringify({ type: "extension_ui_response", id: event.id, ...response }) + "\n");
 		}
 		events.push(event);
