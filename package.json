@@ -10,26 +10,29 @@
   ],
   "engines": {
     "node": ">=22.19",
-    "npm": ">=12",
-    "pi": "1.9.1"
+    "pi": "1.10.0"
   },
   "scripts": {
-    "test": "node --test tests/manifest.test.mjs tests/config.test.mjs tests/command-guard.test.mjs tests/agent-helpers.test.mjs tests/agent-core.test.mjs tests/shell-core.test.mjs tests/goal-core.test.mjs tests/web-core.test.mjs tests/web-net.test.mjs tests/contract.test.mjs",
-    "upgrade": "node scripts/upgrade.mjs",
-    "patch": "patch-package --error-on-fail --error-on-warn",
+    "test": "node --test tests/manifest.test.mjs tests/command-guard.test.mjs tests/agent-helpers.test.mjs tests/agent-core.test.mjs tests/shell-core.test.mjs tests/goal-core.test.mjs tests/web-core.test.mjs tests/web-net.test.mjs tests/contract.test.mjs",
+    "check": "node scripts/check.mjs",
     "test:live": "MYPI_LIVE=1 node --test --test-concurrency=1 tests/live.test.mjs"
   },
   "dependencies": {
     "@mozilla/readability": "0.6.0",
     "linkedom": "0.16.11",
-    "proper-lockfile": "4.1.2",
     "turndown": "7.2.4",
     "undici": "8.12.4",
     "unpdf": "1.9.1"
   },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
   "devDependencies": {
     "@types/turndown": "5.0.6",
-    "patch-package": "8.0.1"
+    "@types/node": "26.6.12",
+    "typescript": "5.9.3"
   },
   "pi": {
     "extensions": [

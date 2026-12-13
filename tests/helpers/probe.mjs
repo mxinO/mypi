@@ -1,23 +1,22 @@
-// Starts Pi with only mypi loaded, in a temporary agent dir set up by apply-config, and reports
-// the registered tools and commands.
+// Starts Pi with only mypi loaded, in a temporary agent dir, and reports the registered tools and
+// commands.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyConfig } from "../../scripts/apply-config.mjs";
 import { startPi } from "./pi-rpc.mjs";
 
 export const REPO_DIR = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const PROBE = join(REPO_DIR, "tests", "fixtures", "list-tools.ts");
 const CAPTURE_PROMPT = join(REPO_DIR, "tests", "fixtures", "capture-prompt.ts");
 
-/** A temporary agent dir with mypi's managed config; `live` links the user's auth and models. */
+/** A temporary agent dir with empty settings; `live` links the user's auth and models. */
 export function makeAgentDir({ live = false } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "mypi-test-"));
 	const agentDir = join(root, "agent");
 	mkdirSync(agentDir);
 	const env = { PI_CODING_AGENT_DIR: agentDir, XDG_CONFIG_HOME: join(root, "xdg") };
-	applyConfig({ mypiPath: REPO_DIR, env });
+	writeFileSync(join(agentDir, "settings.json"), "{}\n");
 	if (live) {
 		const userAgentDir = join(homedir(), ".pi", "agent");
 		for (const name of ["auth.json", "models.json"]) symlinkSync(join(userAgentDir, name), join(agentDir, name));

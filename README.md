@@ -15,33 +15,27 @@ install others (Google Workspace, for example) as separate Pi packages. Design a
 | Background shell commands (like Claude Code's: `run_in_background`, notified when they end) | mypi (`extensions/shell.ts`) | `bash` gains `run_in_background`; `task_stop`, `task_list`, `/tasks` shared with subagents |
 | Guard against forced `rm` (like Codex), plus one rule on irreversible actions | mypi (`extensions/command-guard.ts`) | none (checks `bash` commands, foreground or background) |
 
-## Install or update
+## Install, update, remove
+
+mypi installs with Pi's own package manager, pinned to a release tag:
 
 ```sh
-git clone git@github.com:mxinO/mypi.git && mypi/install.sh
+pi install git:git@github.com:mxinO/mypi@v0.1.0
 ```
 
-Needs Node >= 22.19, npm >= 12 and `pi` on `PATH`. Web search and `web_fetch`'s answers also need
-a Responses endpoint set up under `mypi.web` (below).
+Needs Node >= 22.19 and Pi 1.10.0 (the version the tests run on). Pi clones the repository to
+`~/.pi/agent/git/github.com/mxinO/mypi`, installs its dependencies and adds the source to `packages`
+in `~/.pi/agent/settings.json`. New Pi sessions load mypi; running ones keep what they loaded.
 
-`install.sh` builds a new release under `~/.pi/mypi/releases/`, runs the offline tests in it, then
-points `~/.pi/mypi/current` at it and applies the configuration. Running Pi sessions keep the
-release they loaded; new sessions get the new one. To update: `git pull && ./install.sh`.
+- Update: change the tag in `settings.json` `packages` (or `pi install` the new tag), then
+  `pi update --extensions`.
+- Remove: `pi remove git:git@github.com:mxinO/mypi`.
+- Develop: `pi install /path/to/checkout` loads a checkout in place (run `npm ci` in it first).
 
-- `./install.sh --dry-run` lists the configuration changes without making them.
-- `./install.sh --uninstall` restores every configuration value mypi changed and removes
-  `~/.pi/mypi`.
+mypi changes nothing else in `~/.pi/agent`. A standalone `pi-web-access` package clashes with
+mypi's web tools; remove it first.
 
-## What it changes in `~/.pi/agent`
-
-Only the keys in `config/`, never whole files; everything else in those files is yours. Values a
-key had before are recorded in `~/.pi/agent/.mypi/state.json` (for `--uninstall`), and each run
-backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
-
-- `settings.json`: the `mypi` package entry (replacing a standalone `pi-web-access` entry, whose
-  tools would clash; your other packages are left alone).
-
-Managed values are re-applied on every install: change them in `config/` and reinstall.
+## Settings
 
 Subagent models are yours to set: list the models a subagent may run on in `settings.json` (or a
 project's `.pi/settings.json`), with an optional note the model sees. Without a list, subagents use
@@ -79,17 +73,18 @@ with the `web_search` tool, and the key of `authProvider`'s models in Pi is sent
 ## Upgrading a dependency
 
 ```sh
-npm run upgrade -- undici@8.13.0   # exact version; re-applies patches and runs the tests
+npm install --save-exact undici@8.13.0 && npm test
 ```
 
 The contract test (`tests/contract.test.mjs`) lists the exact tools and commands a session gets.
 When an upstream adds one, decide whether to keep it (add it to the list) or configure it away.
-Then commit and run `./install.sh`.
+Then commit, tag a release, and update.
 
 ## Tests
 
 ```sh
-npm test            # manifest, configuration, and an offline Pi session (contract)
+npm test            # manifest, unit tests, and an offline Pi session (contract)
+npm run check       # type check against the Pi on PATH
 npm run test:live   # real web search, todo, guard, background commands and subagents (uses your model;
                     # MYPI_LIVE_MODEL=<id> picks another model of the same provider)
 ```
@@ -98,5 +93,3 @@ npm run test:live   # real web search, todo, guard, background commands and suba
 
 - Background command output goes to `$TMPDIR/mypi-<uid>/<session id>/b1.log`, left to the system's
   temporary-file cleanup.
-- Patches, if any, live in `patches/` (patch-package), each linking the upstream change that
-  would make it unnecessary.

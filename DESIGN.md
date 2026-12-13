@@ -12,7 +12,7 @@ example) are installed separately, next to it.
 
 Requirements:
 
-1. **One command installs it**, with its configuration, on a fresh machine.
+1. **One command installs it** on a fresh machine: Pi's own `pi install`, no installer of ours.
 2. The same install serves interactive `pi` and Pi workers driven over RPC (`pi --mode rpc`).
 3. No secrets and no deployment-specific endpoints or models in the repo: those live in the
    user's own settings.
@@ -22,12 +22,12 @@ Non-goals: publishing to npm; supporting Pi versions other than the one pinned i
 
 ## How it is built: one Pi package of mypi's own extensions
 
-`mypi` is an ordinary local Pi package. Its `pi` manifest lists only `extensions/*.ts`;
-`dependencies` pins the few npm libraries they use (HTML and PDF extraction, an HTTP client, a
-lock) to **exact** versions. Host packages (`@earendil-works/pi-*`, `typebox`) stay out of
-`dependencies`, as Pi requires. Pi installs nothing for a local package, so the install script runs
-`npm ci` itself. Manifest entries name exact files, and Pi silently skips a missing path, so a test
-checks every entry.
+`mypi` is an ordinary Pi package. Its `pi` manifest lists only `extensions/*.ts`; `dependencies`
+pins the few npm libraries they use (HTML and PDF extraction, an HTTP client) to **exact**
+versions. Host packages (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `typebox`) are
+`peerDependencies` with range `"*"` and never `dependencies`, as Pi requires: a second copy would
+bypass Pi's module mapping. Manifest entries name exact files, and Pi silently skips a missing path,
+so a test checks every entry.
 
 ## Context budget
 
@@ -305,81 +305,49 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
 
-Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1.
+Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1; the offline tests pass on 1.10.0.
 
-## Configuration ownership
-
-mypi writes only Pi's own config locations, never a plugin's private folder elsewhere.
-
-Plugins read their configuration from Pi's agent directory (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`),
-which also holds the user's sign-ins and models, and some plugins write back to the same files
-(pi-web-access's curator saved `web-search.json`; Pi's `/mcp` saves `enabled`/`exposure`). So `mypi`
-never owns a whole file. It owns **leaf keys**:
-
-| File | Template | Managed leaves |
-|---|---|---|
-| `settings.json` | `config/settings.json` | the `mypi` entry in `packages` |
-
-Each JSON file in `config/` is a template for the file of the same name; today only `settings.json`.
-A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-config.mjs`:
-
-- **Enforced on every run:** a managed leaf is set to the template value (templates may use
-  `${MYPI}` for the installed package path). Change a managed value in `config/`, not by hand.
-- **Prior values are recorded** in `~/.pi/agent/.mypi/state.json` the first time a leaf is taken
-  over (value, or "absent"). `--uninstall` restores exactly those, removes the `mypi` package entry
-  and restores package entries `mypi` superseded.
-- **Superseded packages:** a `packages` entry for `pi-web-access` (which `mypi` replaced; its tools
-  would clash) is removed and recorded. Other packages are the user's and are never touched.
-- **Retired templates:** a file recorded at an earlier install whose template is gone gets its
-  prior values back on the next install, as on `--uninstall`.
-- **Safe writes:** `settings.json` is written under the same `proper-lockfile` lock Pi uses; every
-  file is written temp-file-then-rename on the symlink's real path, keeping the original mode
-  (a `0600` file stays `0600`). Each run first copies the files it will change to
-  `~/.pi/agent/.mypi/backups/<timestamp>/` (mode `0700`), keeping the newest 10.
-- `--dry-run` prints the leaf changes and writes nothing. Re-running is idempotent.
-- No secrets: keys are `!command` sources that read Pi's own `auth.json` at request time.
-
-## One-command install, and upgrades that do not break running Pi processes
+## Install and update: Pi's package manager
 
 ```sh
-git clone git@github.com:mxinO/mypi.git && mypi/install.sh
+pi install git:git@github.com:mxinO/mypi@v0.1.0
 ```
 
-An RPC host may keep Pi workers running for hours, on several machines sharing one home directory, and the plugins
-load modules lazily from `node_modules`. Reinstalling in place (`npm ci` deletes `node_modules`)
-would break them. So `install.sh` (also the update command, after `git pull`):
+Pi clones the tag to `~/.pi/agent/git/github.com/mxinO/mypi`, runs `npm install --omit=dev` there
+(it follows `package-lock.json`; every dependency is an exact pin) and adds the source to
+`settings.json` `packages`; `pi remove` takes it out again. mypi writes nothing in `~/.pi/agent`
+itself: its settings (`subagents`, `mypi.web`) are the user's to set, and keys are `!command`
+sources that read Pi's own `auth.json` at request time.
 
-1. Checks `node`, `npm` and `pi` versions against `package.json` `engines`.
-2. Copies the repo's tracked and unignored files into a new release directory
-   `~/.pi/mypi/releases/<timestamp>-<sha>/` and runs `npm ci` there, then
-   `npx patch-package --error-on-fail --error-on-warn` as an explicit step.
-3. Runs the offline tests in the release (manifest, config, contract). Any failure stops here and
-   leaves the active release untouched.
-4. Atomically repoints `~/.pi/mypi/current` at the new release, then runs `apply-config`, which
-   registers `~/.pi/mypi/current` in `settings.json` `packages`.
-5. Prunes releases older than the newest three **and** older than 7 days, so a long-running
-   process keeps the files it already loaded.
+Releases are tags on green commits: CI runs the offline tests and the type check on every push.
+A tag is pinned, so `pi update` leaves it alone; moving to a new release is `pi install` of the new
+tag, which checks it out in place, cleans the tree (`git clean -fdx`) and reinstalls dependencies.
+
+Running Pi processes are unaffected: extensions and their static imports load at startup. The one
+lazy import is `unpdf`, loaded on the first PDF fetch (it is large, so startup does not pay for
+it); a PDF fetch in the seconds an update reinstalls `node_modules` fails as a tool error. An RPC
+host that keeps workers on several machines sharing one home directory should update between runs.
+
+The earlier installer (immutable release directories, a config merger with uninstall state) existed
+to bundle and configure outside plugins. With none left it only added one `packages` entry, which
+Pi's own command does.
 
 ## Upgrading a dependency
 
-`npm run upgrade -- <pkg>@<version>`: bump the exact pin, refresh `package-lock.json`, re-apply
-patches if any (a patch that no longer applies fails the run), run the tests, commit. Then
-`install.sh`.
-
+`npm install --save-exact <pkg>@<version>`, run the tests, commit, tag a release.
 
 ## RPC hosts
 
 None needed for v1: Pi workers started over RPC load the user's Pi settings, so on hosts sharing `~/.pi`
 they get `mypi` like interactive `pi`. Later, a worker can be isolated with
-`--no-extensions -e ~/.pi/mypi/current`.
+`--no-extensions -e ~/.pi/agent/git/github.com/mxinO/mypi`.
 
 ## Tests
 
-- **Manifest:** every manifest entry exists and is a file; no `node_modules/@earendil-works`.
-- **Config (unit):** leaf merge, `${MYPI}` substitution, prior-value recording and `--uninstall`
-  round trip, superseded package removal and restore, mode and symlink preserved, idempotence.
-- **Contract (offline):** `pi --mode rpc --no-extensions --no-mcp -e <release>` with a temporary
-  `PI_CODING_AGENT_DIR` holding the managed configs and a fixed environment; a test-only extension
+- **Manifest:** every manifest entry exists and is a file; host packages are `"*"` peers and not in
+  `node_modules`; dependencies are exact pins in the lockfile.
+- **Contract (offline):** `pi --mode rpc --no-extensions --no-mcp -e <checkout>` with a temporary
+  `PI_CODING_AGENT_DIR` holding empty settings and a fixed environment; a test-only extension
   reports the registered tools and commands, which must equal the expected sets exactly. An
   upstream that adds a tool or command fails until we decide to keep or drop it.
 - **Web (unit, with a local server):** address ranges, URL checks, redirects re-checked, domain
