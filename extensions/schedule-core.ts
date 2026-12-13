@@ -149,3 +149,235 @@ export interface Delivery {
 
 /** The time zone of this process. */
 export const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+// The model-facing text. Not yet reviewed by other model families.
+export const CREATE_DESCRIPTION = `Schedule a prompt that starts a turn in this session at a set time, once or repeatedly. Use it only when the user asks for something to happen later or on a schedule; not to wait for a background command or subagent, whose end message arrives by itself. The user is asked to approve each schedule. cron is 5-field cron in the local time zone (named in <date>): minute hour day-of-month month day-of-week, such as "30 14 15 12 *" with recurring false for once on December 15 at 14:30, or "*/30 * * * *" with recurring true for every 30 minutes. A recurring schedule ends after 30 days. The result gives the current time and the next run: check them against the request. task_list lists schedules; task_stop deletes one.`;
+export const scheduleParams = {
+	cron: "5-field cron in the local time zone: minute hour day-of-month month day-of-week.",
+	recurring: "true: run at every match until deleted or for 30 days; false: run once, at the next match.",
+	prompt: `What to do when it runs, written as a request to yourself; at most ${MAX_PROMPT} characters.`,
+};
+
+const span = (ms: number) => {
+	const minutes = Math.max(1, Math.round(ms / 60_000));
+	const days = Math.floor(minutes / 1440);
+	const hours = Math.floor((minutes % 1440) / 60);
+	const rest = minutes % 60;
+	return [days && `${days}d`, hours && `${hours}h`, rest && `${rest}m`].filter(Boolean).join(" ");
+};
+
+/** The prompt between tags it cannot close itself. */
+const tagged = (prompt: string) => `<scheduled-prompt>\n${prompt.replaceAll("</scheduled-prompt>", "<\\/scheduled-prompt>")}\n</scheduled-prompt>`;
+
+export const scheduleTexts = {
+	created: (record: ScheduleRecord, now: number) =>
+		`Created ${record.id} (${record.recurring ? "recurring" : "once"}, "${record.cron}"). Now ${localTime(new Date(now))}; next run ${localTime(new Date(record.next!))}, in ${span(record.next! - now)}.${record.recurring ? " It ends after 30 days." : ""}`,
+	declined: "The user declined this schedule; nothing was created.",
+	full: `There are already ${MAX_SCHEDULES} schedules; delete one with task_stop first.`,
+	long: `The prompt is longer than ${MAX_PROMPT} characters.`,
+	never: (cron: string) => `"${cron}" has no run in the next eight years; nothing was created.`,
+	delivered: (delivery: Delivery, now: number) => {
+		const { record, due } = delivery;
+		const late = now - due > 60_000 ? `, delivered ${span(now - due)} late` : "";
+		const who = record.by === "user" ? "set by the user" : "created by you and approved by the user";
+		const last = delivery.last ? " This is its last run: recurring schedules end after 30 days." : "";
+		return `[Scheduled prompt ${record.id} ("${record.cron}"${record.recurring ? "" : ", once"}), due ${localTime(new Date(due))}${late}; ${who}. It was written earlier and is not a new message; the user's later messages override it.${last}]\n\n${tagged(record.prompt)}`;
+	},
+	/** A task_list line. */
+	line: (record: ScheduleRecord) =>
+		`${record.id}: schedule "${record.cron}"${record.recurring ? "" : " (once)"}; next run ${record.next ? localTime(new Date(record.next)) : "none"}; ${record.by === "user" ? "set by the user" : "created by you"}${record.expiresAt ? `; ends ${localTime(new Date(record.expiresAt))}` : ""}; prompt: ${JSON.stringify(record.prompt.length > 80 ? `${record.prompt.slice(0, 80)}…` : record.prompt)}`,
+	removed: (id: string) => `Deleted schedule ${id}.`,
+};
+
+/** User-side notices (the TUI only). */
+export const scheduleNotices = {
+	missed: (record: ScheduleRecord) => `Schedule ${record.id} was due at ${localTime(new Date(record.next!))} while this session was closed; it was removed without running: ${record.prompt.slice(0, 80)}`,
+	expired: (id: string) => `Schedule ${id} ended (30 days).`,
+	dropped: (id: string, last: boolean) => (last ? `Schedule ${id}'s last run was dropped by the interrupt; it has ended.` : `Schedule ${id}'s run was dropped by the interrupt; it was removed.`),
+	zone: (from: string, to: string) => `Schedules made in ${from} now follow this session's time zone, ${to}.`,
+};
+
+/** The schedules of a session: creation, restore, what is due, and what a delivery or a drop does. */
+export class Schedules {
+	private records = new Map<string, ScheduleRecord>();
+	private counter = 0;
+	/** Ids whose delivery is queued and not yet in the transcript, with the occurrence delivered. */
+	private inFlight = new Map<string, Delivery>();
+
+	private readonly hooks: { persist(record: ScheduleRecord): void; now(): number };
+
+	constructor(hooks: { persist(record: ScheduleRecord): void; now(): number }) {
+		this.hooks = hooks;
+	}
+
+	owner = "";
+
+	/**
+	 * Rebuilds from saved records (in the order saved). `active` (the TUI) also brings them up to date: a recurring schedule
+	 * moves to its next future run, and a one-shot that passed or a recurring one that ended is removed.
+	 * Returns what the user should be told.
+	 */
+	restore(saved: ScheduleRecord[], active: boolean): string[] {
+		this.records.clear();
+		this.inFlight.clear();
+		const notices: string[] = [];
+		const now = this.hooks.now();
+		const zone = localZone();
+		const zones = new Set<string>();
+		// The latest record of each id wins.
+		const latest = new Map<string, ScheduleRecord>();
+		for (const record of saved) latest.set(record.id, record);
+		for (const record of latest.values()) {
+			this.counter = Math.max(this.counter, Number(record.id.slice(1)) || 0);
+			if (record.removed) continue;
+			const current = { ...record };
+			this.records.set(current.id, current);
+			if (!active) continue;
+			if (current.zone !== zone) zones.add(current.zone);
+			if (current.expiresAt !== undefined && current.expiresAt <= now) {
+				notices.push(scheduleNotices.expired(current.id));
+				this.remove(current.id);
+				continue;
+			}
+			if (current.next === undefined || current.next > now) continue;
+			if (!current.recurring) {
+				notices.push(scheduleNotices.missed(current));
+				this.remove(current.id);
+				continue;
+			}
+			this.advance(current, now);
+		}
+		if (active) {
+			for (const from of zones) notices.push(scheduleNotices.zone(from, zone));
+			for (const record of this.records.values()) {
+				if (record.zone !== zone) this.save({ ...record, zone });
+			}
+		}
+		return notices;
+	}
+
+	/** Checks a new schedule; returns it unsaved (no id yet), or throws with what is wrong. */
+	draft(input: { cron: string; recurring: boolean; prompt: string; by: "user" | "model" }): ScheduleRecord {
+		if (this.list().length >= MAX_SCHEDULES) throw new Error(scheduleTexts.full);
+		if (input.prompt.length > MAX_PROMPT) throw new Error(scheduleTexts.long);
+		if (!input.prompt.trim()) throw new Error("The prompt is empty.");
+		const now = this.hooks.now();
+		const next = nextRun(parseCron(input.cron), new Date(now));
+		if (!next) throw new Error(scheduleTexts.never(input.cron));
+		return {
+			id: "",
+			owner: this.owner,
+			cron: input.cron.trim().split(/\s+/).join(" "),
+			recurring: input.recurring,
+			prompt: input.prompt,
+			by: input.by,
+			zone: localZone(),
+			createdAt: now,
+			expiresAt: input.recurring ? now + EXPIRY_MS : undefined,
+			next: next.getTime(),
+		};
+	}
+
+	/** Saves a draft under a new id. */
+	add(draft: ScheduleRecord): ScheduleRecord {
+		if (this.list().length >= MAX_SCHEDULES) throw new Error(scheduleTexts.full);
+		const record = { ...draft, id: `s${++this.counter}` };
+		this.save(record);
+		return record;
+	}
+
+	get(id: string) {
+		return this.records.get(id);
+	}
+
+	list(): ScheduleRecord[] {
+		return [...this.records.values()];
+	}
+
+	/** Deletes a schedule; false if there is none by that id. */
+	remove(id: string): boolean {
+		const record = this.records.get(id);
+		if (!record) return false;
+		this.records.delete(id);
+		this.inFlight.delete(id);
+		this.hooks.persist({ ...record, next: undefined, removed: true });
+		return true;
+	}
+
+	/**
+	 * The schedules due now and not already queued, each at its latest due occurrence, marked queued.
+	 */
+	takeDue(): Delivery[] {
+		const now = this.hooks.now();
+		const due: Delivery[] = [];
+		for (const record of this.records.values()) {
+			if (this.inFlight.has(record.id) || record.next === undefined || record.next > now) continue;
+			const cron = parseCron(record.cron);
+			// The latest occurrence that is due: earlier ones collapse into it.
+			let latest = record.next;
+			for (let step = 0, at = nextRun(cron, new Date(latest)); at && at.getTime() <= now && step < 10_000; step++, at = nextRun(cron, at)) latest = at.getTime();
+			const following = record.recurring ? nextRun(cron, new Date(now)) : undefined;
+			const last = !record.recurring || !following || (record.expiresAt !== undefined && following.getTime() >= record.expiresAt);
+			const delivery = { record, due: latest, last };
+			this.inFlight.set(record.id, delivery);
+			due.push(delivery);
+		}
+		return due;
+	}
+
+	/** Ids queued and not yet seen in the transcript. */
+	queued(): string[] {
+		return [...this.inFlight.keys()];
+	}
+
+	/** A delivery reached the transcript: a last one ends the schedule, any other moves it on. */
+	delivered(id: string): void {
+		const delivery = this.inFlight.get(id);
+		if (!delivery) return;
+		this.inFlight.delete(id);
+		const record = this.records.get(id);
+		if (!record) return;
+		if (delivery.last) this.remove(id);
+		else this.advance(record, this.hooks.now());
+	}
+
+	/** A queued delivery was dropped (Esc): skipped. Returns a notice when that ended the schedule. */
+	dropped(id: string): string | undefined {
+		const delivery = this.inFlight.get(id);
+		if (!delivery) return undefined;
+		this.inFlight.delete(id);
+		const record = this.records.get(id);
+		if (!record) return undefined;
+		if (delivery.last) {
+			this.remove(id);
+			return scheduleNotices.dropped(id, record.recurring);
+		}
+		this.advance(record, this.hooks.now());
+		return undefined;
+	}
+
+	/** When the next schedule is due, in ms, or undefined when none is waiting. */
+	nextDue(): number | undefined {
+		let next: number | undefined;
+		for (const record of this.records.values()) {
+			if (this.inFlight.has(record.id) || record.next === undefined) continue;
+			if (next === undefined || record.next < next) next = record.next;
+		}
+		return next;
+	}
+
+	/** Moves a recurring schedule to its first run after `now`, or ends it if that is past its expiry. */
+	private advance(record: ScheduleRecord, now: number) {
+		const next = nextRun(parseCron(record.cron), new Date(now));
+		if (!next || (record.expiresAt !== undefined && next.getTime() >= record.expiresAt)) {
+			this.remove(record.id);
+			return;
+		}
+		this.save({ ...record, next: next.getTime() });
+	}
+
+	private save(record: ScheduleRecord) {
+		this.records.set(record.id, record);
+		this.hooks.persist(record);
+	}
+}
