@@ -38,7 +38,7 @@ const keptLine = (record: ChildRecord | ShellRecord | undefined) => {
 };
 
 export const STOP_DESCRIPTION =
-	"Stop a background command or subagent and wait until it has stopped, then return its final status; or delete a schedule. Actions already taken are not undone. A stop sends no message; if the task ended first, its message still arrives. A stopped subagent's conversation is kept, so agent_send can continue it.";
+	"Stop a background command or subagent and wait until it has stopped, then return its final status; or delete a schedule. Actions already taken are not undone. Stopping a command or subagent sends no message; if it ended first, its message still arrives. A stopped subagent's conversation is kept, so agent_send can continue it.";
 
 export const LIST_DESCRIPTION =
 	"List this session's background commands, subagents and schedules: id, label, status, latest activity, and output or session file (read the end of it to inspect a stuck or failed task, to confirm a server is up, or for the rest of a cut report).";
