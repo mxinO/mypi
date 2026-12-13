@@ -1,0 +1,192 @@
+// mypi's `bash`: Pi's own bash tool plus Claude Code's `run_in_background`. Pi's definition does all
+// the work (command prefix, session environment, truncation, rendering); this file only swaps in shell
+// operations that can run a command in the background, or move a foreground command there once it has
+// run for MOVE_MINUTES. Background commands live in shell-core.ts; their notifications go through
+// tasks.ts like subagents'. Subagents keep Pi's plain bash (see tasks.ts).
+//
+// The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
+// the same care.
+import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
+import type { BashOperations, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, createLocalBashOperations } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { cliPath } from "./agent-helpers.ts";
+import { BASH_NOTE, type Exit, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
+
+/** Output a foreground command keeps in memory, so a moved command's file starts with it. */
+const KEEP_BYTES = 1024 * 1024;
+// The live tests shorten the move; nothing else sets this.
+const moveAfterMs = (Number(process.env.MYPI_TEST_MOVE_SECONDS) || MOVE_MINUTES * 60) * 1000;
+
+const BACKGROUND_PARAM = "Start the command in the background and return at once; only when you can continue without its result.";
+
+/** Thrown through Pi's bash when a foreground command moves to the background. */
+class Moved extends Error {
+	readonly id: string;
+	readonly file: string;
+	readonly tail: string;
+	constructor(id: string, file: string, tail: string) {
+		super("moved to the background");
+		this.id = id;
+		this.file = file;
+		this.tail = tail;
+	}
+}
+
+/**
+ * Where a session's command output goes: a private directory under the system temporary directory.
+ * The output is for this run, so it is left to the system's temporary-file cleanup. The shared
+ * parent must be our own directory (not a symlink) and is kept readable by us alone, or output could leak.
+ */
+function outputDir(ctx: ExtensionContext): string {
+	const base = join(tmpdir(), `mypi-${userInfo().uid}`);
+	mkdirSync(base, { recursive: true, mode: 0o700 });
+	const info = lstatSync(base);
+	if (!info.isDirectory() || info.uid !== userInfo().uid) {
+		throw new Error(`${base} is not a directory of this user, so background output cannot go there. Do not change or remove it; tell the user.`);
+	}
+	// Ours, but made with a looser mode (as earlier versions did): only we can replace it, so tighten it.
+	if (info.mode & 0o077) chmodSync(base, 0o700);
+	const dir = join(base, ctx.sessionManager.getSessionId());
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	return dir;
+}
+
+/** How Pi's shell operations ended a command that did not return an exit code. */
+function exitOf(error: unknown): Exit {
+	const message = error instanceof Error ? error.message : String(error);
+	if (message === "aborted") return { aborted: true };
+	const timeout = /^timeout:(\d+(?:\.\d+)?)/.exec(message);
+	return timeout ? { timeout: Number(timeout[1]) } : { error: message };
+}
+
+const text = (line: string) => ({ content: [{ type: "text" as const, text: line }], details: {} });
+
+/**
+ * Returns a function that registers the `bash` override; tasks.ts calls it at session start (settings
+ * are readable only then), and not in subagents.
+ */
+export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string) {
+	return () => {
+		const settings = pi.getSettings() as { shellPath?: string; shellCommandPrefix?: string };
+		const shellPath = settings.shellPath ? cliPath(settings.shellPath) : undefined;
+		const commandPrefix = settings.shellCommandPrefix;
+		const local = createLocalBashOperations({ shellPath });
+		const base = createBashToolDefinition(process.cwd(), { shellPath, commandPrefix });
+
+		pi.registerTool({
+			...base,
+			description: base.description + BASH_NOTE,
+			parameters: Type.Object({
+				...base.parameters.properties,
+				run_in_background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })),
+			}),
+			async execute(toolCallId, params, signal, onUpdate, ctx) {
+				const { run_in_background: background, ...input } = params as { command: string; timeout?: number; run_in_background?: boolean };
+				let started: { id: string; file: string } | undefined;
+
+				// Registers a running command; its end is reported by shell-core.
+				const adopt = (abort: () => void) => {
+					const id = shells.nextId();
+					const file = join(outputDir(ctx), `${id}.log`);
+					shells.start({ id, command: input.command, file, owner: owner() }, abort);
+					return { id, file };
+				};
+				const report = (id: string, run: Promise<{ exitCode: number | null }>) =>
+					run.then(
+						(result) => shells.exit(id, { exitCode: result.exitCode ?? 1 }),
+						(error) => shells.exit(id, exitOf(error)),
+					);
+
+				const operations: BashOperations = {
+					exec(command, cwd, options) {
+						if (background) {
+							// Checked here so the model gets this error as the tool result, not a later message.
+							if (options.signal?.aborted) throw new Error("aborted");
+							if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
+							const controller = new AbortController();
+							started = adopt(() => controller.abort());
+							const id = started.id;
+							report(id, local.exec(command, cwd, { ...options, signal: controller.signal, onData: (data) => shells.write(id, data) }));
+							return Promise.resolve({ exitCode: 0 });
+						}
+						// A timeout is the model's own limit: such a command stays in the foreground.
+						if (options.timeout !== undefined) return local.exec(command, cwd, options);
+						return foreground(command, cwd, options);
+					},
+				};
+
+				const foreground: BashOperations["exec"] = (command, cwd, options) => {
+					const controller = new AbortController();
+					const onAbort = () => controller.abort();
+					if (options.signal?.aborted) controller.abort();
+					else options.signal?.addEventListener("abort", onAbort, { once: true });
+					let moved: string | undefined;
+					const kept: Buffer[] = [];
+					let keptBytes = 0;
+					let dropped = false;
+					const onData = (data: Buffer) => {
+						if (moved) return shells.write(moved, data);
+						options.onData(data);
+						kept.push(data);
+						keptBytes += data.length;
+						while (keptBytes > KEEP_BYTES && kept.length > 1) {
+							keptBytes -= kept.shift()!.length;
+							dropped = true;
+						}
+					};
+					const run = local.exec(command, cwd, { ...options, signal: controller.signal, onData });
+					let settled = false;
+					return new Promise((resolve, reject) => {
+						const timer = setTimeout(() => {
+							// A command that ended, or that Esc is killing, is not moved.
+							if (settled || controller.signal.aborted) return;
+							try {
+								const { id, file } = adopt(() => controller.abort());
+								if (dropped) shells.write(id, "[mypi: earlier output was not kept]\n");
+								for (const data of kept) shells.write(id, data);
+								kept.length = 0;
+								moved = id;
+								options.signal?.removeEventListener("abort", onAbort);
+								report(id, run);
+								reject(new Moved(id, file, tailOf(shells.tail(id))));
+							} catch {
+								// The session is closing, or the output directory is unusable: the command stays in the foreground.
+							}
+						}, moveAfterMs);
+						run.then(
+							(result) => {
+								settled = true;
+								clearTimeout(timer);
+								options.signal?.removeEventListener("abort", onAbort);
+								if (!moved) resolve(result);
+							},
+							(error) => {
+								settled = true;
+								clearTimeout(timer);
+								options.signal?.removeEventListener("abort", onAbort);
+								if (!moved) reject(error);
+							},
+						);
+					});
+				};
+
+				const definition = createBashToolDefinition(ctx.cwd, { shellPath, commandPrefix, operations });
+				try {
+					const result = await definition.execute(toolCallId, input, signal, onUpdate, ctx);
+					if (!started) return result;
+					return text(`Started background command ${started.id}; its output is written to ${started.file}, and a message reports when it ends.`);
+				} catch (error) {
+					// The command runs whatever Pi's bash did after starting it: say so, so it is not started twice.
+					if (started) return text(`Started background command ${started.id}; its output is written to ${started.file}, and a message reports when it ends.`);
+					if (!(error instanceof Moved)) throw error;
+					return text(
+						`[Still running after ${MOVE_MINUTES} minutes, so it was moved to the background as ${error.id}; a message reports when it ends. Its output is written to ${error.file}; the last lines so far follow.]\n\n${error.tail || "(no output)"}`,
+					);
+				}
+			},
+		});
+	};
+}
