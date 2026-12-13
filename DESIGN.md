@@ -332,6 +332,14 @@ The earlier installer (immutable release directories, a config merger with unins
 to bundle and configure outside plugins. With none left it only added one `packages` entry, which
 Pi's own command does.
 
+## Upgrading Pi
+
+mypi carries no copy of Pi, so a Pi upgrade needs no reinstall; it needs a check that mypi still
+works on it. `npm run test:pi -- <version>` installs that Pi into a temporary prefix (the Pi on
+`PATH` is untouched), prints the breaking changes Pi lists since `engines.pi`, and runs the type
+check and offline tests on it; `--live` adds the live tests, which catch behaviour changes. When it
+passes, upgrade Pi and raise `engines.pi`.
+
 ## Upgrading a dependency
 
 `npm install --save-exact <pkg>@<version>`, run the tests, commit, tag a release.

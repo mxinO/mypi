@@ -85,6 +85,7 @@ Then commit, tag a release, and update.
 ```sh
 npm test            # manifest, unit tests, and an offline Pi session (contract)
 npm run check       # type check against the Pi on PATH
+npm run test:pi -- 1.11.0 [--live]   # all of the above on another Pi, before upgrading to it
 npm run test:live   # real web search, todo, guard, background commands and subagents (uses your model;
                     # MYPI_LIVE_MODEL=<id> picks another model of the same provider)
 ```
