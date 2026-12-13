@@ -34,30 +34,58 @@ export const webParams = {
 
 // ---- Settings ----------------------------------------------------------------------------------
 
-export const WEB_DEFAULTS = { endpoint: "https://responses.example.com/v1", model: "gpt-6.2", authProvider: "hub" };
-
 export const strings = (value: unknown) => (Array.isArray(value) ? value.filter((each): each is string => typeof each === "string" && each.trim() !== "") : []);
+
+export interface WebSettings {
+	endpoint?: string;
+	model?: string;
+	answerModel?: string;
+	authProvider?: string;
+	allowedDomains: string[];
+	blockedDomains: string[];
+}
+
+/** The search service, from settings: every part is the user's own, so mypi ships none. */
+export interface WebService {
+	endpoint: string;
+	model: string;
+	answerModel: string;
+	authProvider: string;
+}
+
+const NEEDS = "it needs endpoint, model and authProvider under mypi.web in ~/.pi/agent/settings.json. Tell the user; do not set them yourself.";
+export const NOT_SET_UP = {
+	search: `Web search is not set up: ${NEEDS}`,
+	answer: `web_fetch with prompt is not set up: ${NEEDS} Without prompt, web_fetch still works.`,
+};
 
 /**
  * `mypi.web` from the settings file at `path`: the user's global settings.json, never a project's,
- * so a cloned repository cannot choose where the key goes. Missing or unreadable: the defaults.
+ * so a cloned repository cannot choose where the key goes. Missing or unreadable: nothing set.
  */
-export function webSettings(path: string) {
+export function webSettings(path: string): WebSettings {
 	let web: any = {};
 	try {
 		web = JSON.parse(readFileSync(path, "utf8"))?.mypi?.web ?? {};
 	} catch {}
 	if (!web || typeof web !== "object") web = {};
-	const text = (value: unknown, fallback: string) => (typeof value === "string" && value.trim() ? value.trim() : fallback);
-	const model = text(web.model, WEB_DEFAULTS.model);
+	const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+	const model = text(web.model);
 	return {
-		endpoint: text(web.endpoint, WEB_DEFAULTS.endpoint),
+		endpoint: text(web.endpoint),
 		model,
-		answerModel: text(web.answerModel, model),
-		authProvider: text(web.authProvider, WEB_DEFAULTS.authProvider),
+		answerModel: text(web.answerModel) ?? model,
+		authProvider: text(web.authProvider),
 		allowedDomains: strings(web.allowedDomains),
 		blockedDomains: strings(web.blockedDomains),
 	};
+}
+
+/** The configured search service, or an error naming what is missing. */
+export function webService(settings: WebSettings, use: keyof typeof NOT_SET_UP): WebService {
+	const { endpoint, model, answerModel, authProvider } = settings;
+	if (!endpoint || !model || !answerModel || !authProvider) throw new Error(NOT_SET_UP[use]);
+	return { endpoint, model, answerModel, authProvider };
 }
 
 // ---- Addresses ----------------------------------------------------------------------------------

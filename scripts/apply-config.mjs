@@ -20,29 +20,9 @@ export function agentDirFor(env) {
 	return env.PI_CODING_AGENT_DIR ? resolve(env.PI_CODING_AGENT_DIR) : join(homedir(), ".pi", "agent");
 }
 
-/**
- * Where pi-web-access 0.48.0 reads web-search.json (its utils.ts getWebSearchConfigDir). mypi no
- * longer loads pi-web-access (extensions/web.ts replaced it), but Pi processes still running an older
- * release reread this file on every search; without it they would fall back to keyless third-party
- * search. So it stays managed until those releases are gone.
- */
-export function webSearchPathFor(env, home = homedir()) {
-	if (env.PI_CODING_AGENT_DIR) return join(resolve(env.PI_CODING_AGENT_DIR), "web-search.json");
-	const legacy = join(home, ".pi", "web-search.json");
-	if (env.XDG_CONFIG_HOME) {
-		const xdg = join(env.XDG_CONFIG_HOME, "pi", "web-search.json");
-		if (existsSync(xdg)) return xdg;
-		return existsSync(legacy) ? legacy : xdg;
-	}
-	const agent = join(home, ".pi", "agent", "web-search.json");
-	if (existsSync(agent)) return agent;
-	return existsSync(legacy) ? legacy : agent;
-}
-
 function managedFiles(env, agentDir) {
 	return [
 		{ name: "settings", path: join(agentDir, "settings.json"), template: "settings.json", locked: true },
-		{ name: "webSearch", path: webSearchPathFor(env), template: "web-search.json" },
 		{ name: "mcp", path: join(agentDir, "mcp.json"), template: "mcp.json" },
 	];
 }

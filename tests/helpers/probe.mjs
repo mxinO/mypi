@@ -26,6 +26,8 @@ export function makeAgentDir({ live = false } = {}) {
 		const path = join(agentDir, "settings.json");
 		const settings = JSON.parse(readFileSync(path, "utf8"));
 		for (const key of ["defaultProvider", "defaultModel"]) if (user[key]) settings[key] = user[key];
+		// The user's own web search service (mypi ships none).
+		if (user.mypi?.web) settings.mypi = { ...settings.mypi, web: user.mypi.web };
 		// MYPI_LIVE_MODEL=<model id> runs the live checks on another model of the same provider.
 		if (process.env.MYPI_LIVE_MODEL) settings.defaultModel = process.env.MYPI_LIVE_MODEL;
 		writeFileSync(path, JSON.stringify(settings, null, 2));

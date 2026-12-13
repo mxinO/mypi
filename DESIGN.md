@@ -279,22 +279,22 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 ### Web tools are mypi's own
 
 mypi used one path of `pi-web-access@0.48.0` (a 30k-line bundle with ~40 search providers, a browser
-curator, cookie fetching, video, an MCP server): search through the hub's OpenAI Responses
+curator, cookie fetching, video, an MCP server): search through an OpenAI Responses
 `web_search`, and page fetching. Narrowing it would have meant keeping that whole surface loaded and
 re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in `web-core.ts` and
 `web-net.ts`) replaces it with two tools, as Claude Code's `WebSearch` and `WebFetch`.
 
 | | Claude Code | mypi |
 |---|---|---|
-| Search | `WebSearch {query, allowed_domains, blocked_domains}` | `web_search {queries (1-4), allowed_domains, blocked_domains}`: one hub Responses call per query, three at a time; an answer (cut at 8000 characters) and every source, cited first, `utm_source` removed |
+| Search | `WebSearch {query, allowed_domains, blocked_domains}` | `web_search {queries (1-4), allowed_domains, blocked_domains}`: one Responses call per query, three at a time; an answer (cut at 8000 characters) and every source, cited first, `utm_source` removed |
 | Fetch | `WebFetch {url, prompt}`: a small model answers the prompt from the page | `web_fetch {url, prompt?}`: with `prompt`, the answer model answers from the page (labelled as derived, not checked); without, the page as markdown, cut at 20000 characters with the whole text in a private temp file |
 
-- **Configuration** is `mypi.web` in the user's global `settings.json` (all optional; never a
-  project's, since a cloned repository must not choose where the key goes): `endpoint` (default the hub),
-  `model` (a hub model id, need not be registered in Pi), `answerModel` (default `model`),
-  `authProvider` (default `hub`; the key is read through Pi's model registry at each call and
-  sent only to `endpoint`), `allowedDomains` / `blockedDomains` for `web_fetch`. A missing key is an
-  error at call time; the tools are always registered. The hub call honours proxy variables (it is
+- **Configuration** is `mypi.web` in the user's global `settings.json` (never a project's, since a
+  cloned repository must not choose where the key goes): `endpoint`, `model` (need not be registered
+  in Pi) and `authProvider` (the key is read through Pi's model registry at each call and sent only
+  to `endpoint`) are required; `answerModel` (default `model`), `allowedDomains` / `blockedDomains`
+  for `web_fetch` are optional. mypi ships no endpoint or model. Missing settings or key are an
+  error at call time; the tools are always registered, and `web_fetch` without a prompt needs none. The Responses call honours proxy variables (it is
   the user's own endpoint); page fetches do not.
 - **No internal fetches:** http and https only; no `localhost`, no user names in URLs; every
   resolved address is checked (private, loopback, link-local, CGNAT, benchmark, multicast and
@@ -315,16 +315,14 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
 - **Answers are data:** the answer model gets the question first and the page between `<page>`
   delimiters it cannot close, with no tools. Every result is labelled web data, and mypi's own notes
   (source, cut notice) come before the page, so a page cannot forge them.
-- **Old releases:** Pi processes still running a release that loads `pi-web-access` reread
-  `web-search.json` on every search, so it stays a managed file until those releases are pruned. A
-  standalone `pi-web-access` package entry is superseded like `pi-google-workspace`, since its tools
-  would clash with ours.
+- **Replaced package:** a standalone `pi-web-access` package entry is superseded like
+  `pi-google-workspace`, since its tools would clash with ours.
 
 ## What is in v1
 
 | Gap | Plugin (pinned) | Narrowing |
 |---|---|---|
-| Web search and fetch | mypi's `extensions/web.ts` | Search through an inference hub's OpenAI Responses `web_search`; see "Web tools are mypi's own". |
+| Web search and fetch | mypi's `extensions/web.ts` | Search through the user's OpenAI Responses `web_search` endpoint; see "Web tools are mypi's own". |
 | Subagents | mypi's `extensions/tasks.ts`, `agent.ts` | See "Subagents are mypi's own". |
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
@@ -346,7 +344,6 @@ never owns a whole file. It owns **leaf keys**:
 | File | Template | Managed leaves |
 |---|---|---|
 | `settings.json` | `config/settings.json` | the `mypi` entry in `packages` |
-| `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir; kept only for running releases that still load pi-web-access) | `config/web-search.json` | every leaf in the template |
 | `mcp.json` | `config/mcp.json` | `mcpServers.google.command` / `args` / `description`; `exposure` only if absent |
 
 A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-config.mjs`:
@@ -416,4 +413,4 @@ they get `mypi` like interactive `pi`. Later, a worker can be isolated with
 
 ## Later
 
-- The hub's raw Perplexity search as a second `web_search` backend, once its contract is checked.
+- A second `web_search` backend (a raw search API) behind the same settings.

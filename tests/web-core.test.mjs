@@ -23,19 +23,26 @@ import {
 	searchRequest,
 	searchResultOf,
 	answerResult,
-	WEB_DEFAULTS,
+	NOT_SET_UP,
+	webService,
 	webSettings,
 } from "../extensions/web-core.ts";
 
-test("web settings come from the given file, with defaults when it is missing or malformed", () => {
+test("web settings come from the given file; nothing is set by default", () => {
 	const dir = mkdtempSync(join(tmpdir(), "mypi-web-"));
 	try {
 		const path = join(dir, "settings.json");
-		assert.deepEqual(webSettings(path), { ...WEB_DEFAULTS, answerModel: WEB_DEFAULTS.model, allowedDomains: [], blockedDomains: [] });
+		const none = { endpoint: undefined, model: undefined, answerModel: undefined, authProvider: undefined, allowedDomains: [], blockedDomains: [] };
+		assert.deepEqual(webSettings(path), none);
+		assert.throws(() => webService(webSettings(path), "search"), (error) => error.message === NOT_SET_UP.search);
+		assert.throws(() => webService(webSettings(path), "answer"), /Without prompt, web_fetch still works\.$/);
 		writeFileSync(path, "{ not json");
-		assert.equal(webSettings(path).endpoint, WEB_DEFAULTS.endpoint);
-		writeFileSync(path, JSON.stringify({ mypi: { web: { endpoint: "https://e/v1", model: "m", authProvider: "p", blockedDomains: ["x.com", 3] } } }));
-		assert.deepEqual(webSettings(path), { endpoint: "https://e/v1", model: "m", answerModel: "m", authProvider: "p", allowedDomains: [], blockedDomains: ["x.com"] });
+		assert.deepEqual(webSettings(path), none);
+		writeFileSync(path, JSON.stringify({ mypi: { web: { endpoint: "https://e/v1", model: "m", blockedDomains: ["x.com", 3] } } }));
+		assert.deepEqual(webSettings(path), { endpoint: "https://e/v1", model: "m", answerModel: "m", authProvider: undefined, allowedDomains: [], blockedDomains: ["x.com"] });
+		assert.throws(() => webService(webSettings(path), "search"), /not set up/, "every part is needed");
+		writeFileSync(path, JSON.stringify({ mypi: { web: { endpoint: "https://e/v1", model: "m", authProvider: "p" } } }));
+		assert.deepEqual(webService(webSettings(path), "search"), { endpoint: "https://e/v1", model: "m", answerModel: "m", authProvider: "p" });
 	} finally {
 		rmSync(dir, { recursive: true });
 	}
@@ -44,7 +51,7 @@ test("web settings come from the given file, with defaults when it is missing or
 test("web.ts reads only the global settings file, never Pi's merged (project) settings", () => {
 	const source = readFileSync(new URL("../extensions/web.ts", import.meta.url), "utf8");
 	assert.doesNotMatch(source, /getSettings\(/);
-	assert.match(source, /webSettings\(join\(getAgentDir\(\), "settings\.json"\)\)/);
+	assert.equal(source.match(/webSettings\(join\(getAgentDir\(\), "settings\.json"\)\)/g)?.length, 2, "both tools");
 });
 
 test("an answer from a long page says how much of it was read", () => {

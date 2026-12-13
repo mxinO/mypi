@@ -1,13 +1,13 @@
-// mypi's web tools, as Claude Code's WebSearch and WebFetch: `web_search` asks an inference hub's
-// OpenAI Responses `web_search` (one call per query), and `web_fetch` reads a public page or PDF as
-// markdown, optionally answering a question from it. Pi-free work is in web-core.ts and web-net.ts.
+// mypi's web tools, as Claude Code's WebSearch and WebFetch: `web_search` asks an OpenAI Responses
+// endpoint with its hosted `web_search` tool (one call per query), and `web_fetch` reads a public page
+// or PDF as markdown, optionally answering a question from it. Pi-free work is in web-core.ts and
+// web-net.ts.
 //
 // Settings (`mypi.web` in Pi's global settings.json, never a project's: a cloned repository must not
-// choose where the key goes): `endpoint` (the Responses base URL), `model` (a Hub
-// model id; need not be registered in Pi), `answerModel` (web_fetch's prompt answers; default
-// `model`), `authProvider` (the Pi provider whose API key is sent; default `hub`), and
-// `allowedDomains` / `blockedDomains` for web_fetch. The key is read through Pi at each call and
-// sent only to `endpoint`.
+// choose where the key goes): `endpoint` (the Responses base URL), `model`, `answerModel` (web_fetch's
+// prompt answers; default `model`), `authProvider` (the Pi provider whose API key is sent), and
+// `allowedDomains` / `blockedDomains` for web_fetch. mypi ships no endpoint or model: the user sets
+// them. The key is read through Pi at each call and sent only to `endpoint`.
 //
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
@@ -37,6 +37,7 @@ import {
 	searchResultOf,
 	strings,
 	webParams,
+	webService,
 	webSettings,
 } from "./web-core.ts";
 import { fetchPage, postResponses, reasonOf } from "./web-net.ts";
@@ -86,7 +87,7 @@ export default function (pi: ExtensionAPI) {
 		description: SEARCH_DESCRIPTION,
 		parameters: SearchParams,
 		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-			const settings = webSettings(join(getAgentDir(), "settings.json"));
+			const settings = webService(webSettings(join(getAgentDir(), "settings.json")), "search");
 			const queries = [...new Set(params.queries.map((query) => query.trim()).filter(Boolean))].slice(0, MAX_QUERIES);
 			if (queries.length === 0) throw new Error("Give at least one non-empty query.");
 			const key = await keyOf(ctx, settings.authProvider);
@@ -117,7 +118,9 @@ export default function (pi: ExtensionAPI) {
 			const settings = webSettings(join(getAgentDir(), "settings.json"));
 			const question = params.prompt?.trim();
 			// Read the key first, so a missing one fails before the page is fetched.
-			const key = question ? await keyOf(ctx, settings.authProvider) : undefined;
+			// Only an answer needs the service; a plain fetch works without any setup.
+			const service = question ? webService(settings, "answer") : undefined;
+			const key = service ? await keyOf(ctx, service.authProvider) : undefined;
 			const page = await fetchPage(params.url.trim(), { signal, allowedDomains: settings.allowedDomains, blockedDomains: settings.blockedDomains });
 			const kind = pageKind(page.contentType, page.bytes);
 			if (!kind) throw new Error(`${page.url} is ${page.contentType ?? "of an unknown type"}, which cannot be read as text.`);
@@ -131,7 +134,7 @@ export default function (pi: ExtensionAPI) {
 				throw new Error(`Reading ${page.url} as ${kind} failed: ${reasonOf(error)}`);
 			}
 			if (question) {
-				const response = await postResponses(answerRequest(settings.answerModel, question, page.url, markdown), { endpoint: settings.endpoint, key: key!, signal });
+				const response = await postResponses(answerRequest(service!.answerModel, question, page.url, markdown), { endpoint: service!.endpoint, key: key!, signal });
 				const answer = answerOf(response);
 				if (!answer) throw new Error(`The answer model returned no text for ${page.url}.`);
 				return text(answerResult(page.url, answer, markdown.length), { url: page.url });

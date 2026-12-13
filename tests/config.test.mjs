@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import lockfile from "proper-lockfile";
-import { applyConfig, webSearchPathFor } from "../scripts/apply-config.mjs";
+import { applyConfig } from "../scripts/apply-config.mjs";
 import { applyLeaves, restoreLeaves, substitute, templateLeaves } from "../scripts/lib/config.mjs";
 
 describe("leaf helpers", () => {
@@ -96,9 +96,6 @@ describe("applyConfig on an agent dir", () => {
 		assert.deepEqual(mcp.mcpServers.other, { command: "x" });
 		assert.equal(statSync(join(agentDir, "mcp.json")).mode & 0o777, 0o600, "mode kept");
 
-		assert.equal(readJson(join(agentDir, "web-search.json")).provider, "openai");
-		assert.equal(statSync(join(agentDir, "web-search.json")).mode & 0o777, 0o600, "new files are private");
-
 		const backups = readdirSync(join(agentDir, ".mypi", "backups"));
 		assert.equal(backups.length, 1);
 		const saved = readdirSync(join(agentDir, ".mypi", "backups", backups[0])).sort();
@@ -119,7 +116,6 @@ describe("applyConfig on an agent dir", () => {
 
 		assert.deepEqual(readJson(join(agentDir, "settings.json")), before);
 		assert.deepEqual(readJson(join(agentDir, "mcp.json")), mcp);
-		assert.throws(() => statSync(join(agentDir, "web-search.json")), "a file mypi created is removed");
 		assert.throws(() => statSync(join(agentDir, ".mypi", "state.json")));
 	});
 
@@ -142,7 +138,6 @@ describe("applyConfig on an agent dir", () => {
 		seedUserFiles();
 		const report = applyConfig({ mypiPath: mypi, env, dryRun: true });
 		assert.ok(report.length > 0);
-		assert.throws(() => statSync(join(agentDir, "web-search.json")));
 		assert.throws(() => statSync(join(agentDir, ".mypi")));
 	});
 
@@ -152,7 +147,6 @@ describe("applyConfig on an agent dir", () => {
 		writeFileSync(join(agentDir, "mcp.json"), "{ not json");
 		assert.throws(() => applyConfig({ mypiPath: mypi, env }), /mcp\.json/);
 		assert.equal(readFileSync(real, "utf8"), settingsBefore);
-		assert.throws(() => statSync(join(agentDir, "web-search.json")));
 		assert.throws(() => statSync(join(agentDir, ".mypi", "state.json")));
 	});
 
@@ -167,27 +161,26 @@ describe("applyConfig on an agent dir", () => {
 		applyConfig({ mypiPath: mypi, env, uninstall: true });
 		assert.deepEqual(readJson(real), settingsBefore);
 		assert.equal(readFileSync(join(agentDir, "mcp.json"), "utf8").trim(), mcpBefore.trim());
-		assert.throws(() => statSync(join(agentDir, "web-search.json")));
 	});
 
-	test("uninstall uses the file paths recorded at install", () => {
-		const xdg = join(root, "xdg");
-		mkdirSync(join(xdg, "pi"), { recursive: true });
-		writeFileSync(join(xdg, "pi", "web-search.json"), "{}");
-		// pi-web-access prefers PI_CODING_AGENT_DIR; record where install wrote, then uninstall
-		// from an environment that would resolve elsewhere.
+	test("a file mypi creates is private, its paths are recorded, and uninstall removes it", () => {
+		writeFileSync(join(agentDir, "settings.json"), "{}");
 		applyConfig({ mypiPath: mypi, env });
-		const state = readJson(join(agentDir, ".mypi", "state.json"));
-		assert.equal(state.paths.webSearch, join(agentDir, "web-search.json"));
+		assert.equal(statSync(join(agentDir, "mcp.json")).mode & 0o777, 0o600, "new files are private");
+		assert.equal(readJson(join(agentDir, ".mypi", "state.json")).paths.mcp, join(agentDir, "mcp.json"));
+		applyConfig({ mypiPath: mypi, env, uninstall: true });
+		assert.throws(() => statSync(join(agentDir, "mcp.json")), "a file mypi created is removed");
 	});
 
 	test("a value the user changes after install survives uninstall", () => {
 		seedUserFiles();
 		applyConfig({ mypiPath: mypi, env });
-		const path = join(agentDir, "web-search.json");
-		writeFileSync(path, JSON.stringify({ ...readJson(path), openaiSearchModel: "mine" }));
+		const path = join(agentDir, "mcp.json");
+		const mcp = readJson(path);
+		mcp.mcpServers.google.description = "mine";
+		writeFileSync(path, JSON.stringify(mcp));
 		applyConfig({ mypiPath: mypi, env, uninstall: true });
-		assert.deepEqual(readJson(path), { openaiSearchModel: "mine" });
+		assert.equal(readJson(path).mcpServers.google.description, "mine");
 	});
 
 	test("only packages the manifest loads are superseded", () => {
@@ -204,18 +197,5 @@ describe("applyConfig on an agent dir", () => {
 		} finally {
 			release();
 		}
-	});
-
-	test("web-search.json is found where pi-web-access looks", () => {
-		const home = join(root, "home");
-		mkdirSync(join(home, ".pi", "agent"), { recursive: true });
-		assert.equal(webSearchPathFor({}, home), join(home, ".pi", "agent", "web-search.json"));
-		writeFileSync(join(home, ".pi", "web-search.json"), "{}");
-		assert.equal(webSearchPathFor({}, home), join(home, ".pi", "web-search.json"), "legacy location when only it exists");
-		assert.equal(webSearchPathFor({ XDG_CONFIG_HOME: join(root, "xdg") }, home), join(home, ".pi", "web-search.json"));
-		mkdirSync(join(root, "xdg", "pi"), { recursive: true });
-		writeFileSync(join(root, "xdg", "pi", "web-search.json"), "{}");
-		assert.equal(webSearchPathFor({ XDG_CONFIG_HOME: join(root, "xdg") }, home), join(root, "xdg", "pi", "web-search.json"));
-		assert.equal(webSearchPathFor({ PI_CODING_AGENT_DIR: "/a" }, home), "/a/web-search.json");
 	});
 });

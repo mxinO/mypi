@@ -179,7 +179,7 @@ async function readIdle(body: ReadableStream<Uint8Array> | null, idleMs: number,
 	}
 }
 
-/** One Responses API call to the Hub; returns the final response object. The key never appears in errors. */
+/** One Responses API call to the configured endpoint; returns the final response object. The key never appears in errors. */
 export async function postResponses(body: object, options: HubOptions): Promise<any> {
 	const idle = new AbortController();
 	const signals = [idle.signal, AbortSignal.timeout(options.totalMs ?? 180_000), ...(options.signal ? [options.signal] : [])];
