@@ -13,7 +13,7 @@ const ACTIVE_TOOLS = [
 	// extensions/web.ts
 	"web_fetch", "web_search",
 	// extensions/tasks.ts (subagents and background commands; `bash` is overridden, see below)
-	"agent", "agent_send", "task_list", "task_stop",
+	"agent", "agent_send", "task_list", "task_send", "task_stop",
 	// extensions/todo.ts
 	"todo_write",
 ];
@@ -39,8 +39,8 @@ test("registered but inactive tools", () => {
 	assert.deepEqual(loaded.tools.filter((name) => !loaded.active.includes(name)), [...INACTIVE_TOOLS].sort());
 });
 test("commands", () => assert.deepEqual(loaded.commands, [...COMMANDS].sort()));
-test("bash is Pi's own plus run_in_background", () => {
-	assert.deepEqual(Object.keys(loaded.bash.parameters.properties), ["command", "timeout", "run_in_background"]);
+test("bash is Pi's own plus run_in_background and tty", () => {
+	assert.deepEqual(Object.keys(loaded.bash.parameters.properties), ["command", "timeout", "run_in_background", "tty"]);
 	assert.deepEqual(loaded.bash.parameters.required, ["command"]);
 	assert.ok(loaded.bash.description.startsWith("Execute a bash command"), "Pi's description first");
 	assert.ok(loaded.bash.description.endsWith(BASH_NOTE));

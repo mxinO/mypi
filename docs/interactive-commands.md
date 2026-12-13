@@ -1,6 +1,7 @@
 # Interactive commands: design
 
-Status: proposal, reviewed; for the user's approval before any code.
+Status: approved and built (`extensions/tty-core.ts`, `extensions/tty.ts`, `shell-core.ts`, `shell.ts`,
+`tasks.ts`). The model-facing text is not yet reviewed by other model families.
 
 ## Problem
 
@@ -253,8 +254,8 @@ visible. Ctrl-C ends the run as now.
 ### Context cost
 
 One boolean on `bash` and one tool with three parameters, whose description carries the secrets
-rule and the `/tasks send` pointer: an estimated 200 tokens on every request, to be measured as in
-DESIGN.md's budget table. Codex adds two tools and DeepSeek Harness
+rule and the `/tasks send` pointer: about 270 tokens on every request (1,085 characters of schema
+and description; the README's first-request figure includes them). Codex adds two tools and DeepSeek Harness
 six for the same job.
 
 ## Not in this design
@@ -293,7 +294,7 @@ six for the same job.
 - The guard: `hasForcedRm` misses `rm -r\` + newline + ` -f x` when checked line by line and
   `cd /\rrm -rf x` with `\r`; both are caught as described above.
 
-Not yet checked: macOS, a real login CLI.
+Not yet checked: macOS, a real login CLI, a live model (the end-to-end tests use a scripted one).
 
 ## Tests
 

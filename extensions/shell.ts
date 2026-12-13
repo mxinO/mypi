@@ -10,10 +10,11 @@ import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import type { BashOperations, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createBashToolDefinition, createLocalBashOperations } from "@earendil-works/pi-coding-agent";
+import { createBashToolDefinition, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliPath } from "./agent-helpers.ts";
 import { BASH_NOTE, type Exit, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
+import { prepareTty, type TtyRun, ttyUnavailable } from "./tty.ts";
 
 /** Output a foreground command keeps in memory, so a moved command's file starts with it. */
 const KEEP_BYTES = 1024 * 1024;
@@ -21,6 +22,11 @@ const KEEP_BYTES = 1024 * 1024;
 const moveAfterMs = (Number(process.env.MYPI_TEST_MOVE_SECONDS) || MOVE_MINUTES * 60) * 1000;
 
 const BACKGROUND_PARAM = "Start the command in the background and return at once; only when you can continue without its result.";
+// Not yet reviewed by other model families.
+const TTY_PARAM =
+	"Run the command in a terminal with its input open, so task_send can answer its prompts; the result shows its first output. Implies run_in_background. Only for commands that need input or a terminal.";
+/** How long a `tty` command's start waits for its first output. */
+const TTY_START_SECONDS = 10;
 
 /** Thrown through Pi's bash when a foreground command moves to the background. */
 class Moved extends Error {
@@ -82,23 +88,41 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 			parameters: Type.Object({
 				...base.parameters.properties,
 				run_in_background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })),
+				tty: Type.Optional(Type.Boolean({ description: TTY_PARAM })),
 			}),
 			async execute(toolCallId, params, signal, onUpdate, ctx) {
-				const { run_in_background: background, ...input } = params as { command: string; timeout?: number; run_in_background?: boolean };
+				const { run_in_background, tty, ...input } = params as { command: string; timeout?: number; run_in_background?: boolean; tty?: boolean };
+				const background = run_in_background || tty;
+				if (tty) {
+					const unavailable = ttyUnavailable();
+					if (unavailable) throw new Error(unavailable);
+				}
 				let started: { id: string; file: string } | undefined;
 
-				// Registers a running command; its end is reported by shell-core.
-				const adopt = (abort: () => void) => {
+				// Registers a running command; its end is reported by shell-core. A `tty` command's terminal
+				// is prepared here, once its id is known.
+				const adopt = (abort: () => void, terminal?: (dir: string, id: string) => TtyRun) => {
 					const id = shells.nextId();
-					const file = join(outputDir(ctx), `${id}.log`);
-					shells.start({ id, command: input.command, file, owner: owner() }, abort);
-					return { id, file };
+					const dir = outputDir(ctx);
+					const file = join(dir, `${id}.log`);
+					const run = terminal?.(dir, id);
+					try {
+						shells.start({ id, command: input.command, file, owner: owner() }, () => (run?.kill(), abort()), run?.input);
+					} catch (error) {
+						run?.cleanup();
+						throw error;
+					}
+					return { id, file, run };
 				};
-				const report = (id: string, run: Promise<{ exitCode: number | null }>) =>
+				const report = (id: string, run: Promise<{ exitCode: number | null }>, terminal?: TtyRun) =>
 					run.then(
 						(result) => shells.exit(id, { exitCode: result.exitCode ?? 1 }),
-						(error) => shells.exit(id, exitOf(error)),
-					);
+						(error) => {
+							// Pi's timeout and abort reach only `script`'s process group: end the terminal's session too.
+							terminal?.kill();
+							return shells.exit(id, exitOf(error));
+						},
+					).finally(() => terminal?.cleanup());
 
 				const operations: BashOperations = {
 					exec(command, cwd, options) {
@@ -107,9 +131,11 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 							if (options.signal?.aborted) throw new Error("aborted");
 							if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
 							const controller = new AbortController();
-							started = adopt(() => controller.abort());
-							const id = started.id;
-							report(id, local.exec(command, cwd, { ...options, signal: controller.signal, onData: (data) => shells.write(id, data) }));
+							const shell = getShellConfig(shellPath).shell;
+							const { id, file, run } = adopt(() => controller.abort(), tty ? (dir, id) => prepareTty(dir, id, command, shell, options.env) : undefined);
+							started = { id, file };
+							const exec = run ? local.exec(run.command, cwd, { ...options, env: run.env, signal: controller.signal, onData: (data) => shells.write(id, data) }) : local.exec(command, cwd, { ...options, signal: controller.signal, onData: (data) => shells.write(id, data) });
+							report(id, exec, run);
 							return Promise.resolve({ exitCode: 0 });
 						}
 						// A timeout is the model's own limit: such a command stays in the foreground.
@@ -174,13 +200,19 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 				};
 
 				const definition = createBashToolDefinition(ctx.cwd, { shellPath, commandPrefix, operations });
+				const startedText = async ({ id, file }: { id: string; file: string }) => {
+					if (!tty) return text(`Started background command ${id}; its output is written to ${file}, and a message reports when it ends.`);
+					const first = await shells.read(id, { fresh: false, seconds: TTY_START_SECONDS, signal });
+					const line = `Started background command ${id} in a terminal; type into it with task_send. Its output is written to ${file}, and a message reports when it ends.`;
+					return text(first ? `${line}\n\n${first}` : line);
+				};
 				try {
 					const result = await definition.execute(toolCallId, input, signal, onUpdate, ctx);
 					if (!started) return result;
-					return text(`Started background command ${started.id}; its output is written to ${started.file}, and a message reports when it ends.`);
+					return startedText(started);
 				} catch (error) {
 					// The command runs whatever Pi's bash did after starting it: say so, so it is not started twice.
-					if (started) return text(`Started background command ${started.id}; its output is written to ${started.file}, and a message reports when it ends.`);
+					if (started) return startedText(started);
 					if (!(error instanceof Moved)) throw error;
 					return text(
 						`[Still running after ${MOVE_MINUTES} minutes, so it was moved to the background as ${error.id}; a message reports when it ends. Its output is written to ${error.file}; the last lines so far follow.]\n\n${error.tail || "(no output)"}`,

@@ -1,0 +1,81 @@
+// `tty` commands through Pi itself, driven by a scripted model (tests/helpers/fake-model.mjs): bash
+// starts the command and shows its prompt, task_send answers it, the end comes back in the result
+// and not as a second message, and /tasks send types a secret that never reaches the model.
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { ttyUnavailable } from "../extensions/tty.ts";
+import { fakeModel, lastToolResult } from "./helpers/fake-model.mjs";
+import { makeAgentDir, startMypi } from "./helpers/probe.mjs";
+import { toolCalls } from "./helpers/pi-rpc.mjs";
+
+const skip = ttyUnavailable();
+const cleanups = [];
+after(async () => {
+	for (const cleanup of cleanups.reverse()) await cleanup();
+});
+
+async function session(steps, answer) {
+	const model = await fakeModel(steps);
+	const agent = makeAgentDir();
+	model.install(agent);
+	const pi = startMypi({ agent, answer });
+	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	return { model, agent, pi };
+}
+
+const sessionText = (agent) =>
+	readdirSync(join(agent.root, "sessions"), { recursive: true })
+		.filter((name) => String(name).endsWith(".jsonl"))
+		.map((name) => readFileSync(join(agent.root, "sessions", String(name)), "utf8"))
+		.join("");
+
+test("bash with tty shows the prompt, task_send answers it, and the end is reported once", { skip }, async () => {
+	const { model, pi } = await session([
+		() => ({ tool: "bash", args: { command: 'read -p "Name? " n; echo "hello $n"', tty: true } }),
+		() => ({ tool: "task_send", args: { id: "b1", text: "bob\n" } }),
+	]);
+	const events = await pi.prompt("go", 60_000);
+	const calls = toolCalls(events);
+	assert.deepEqual(calls.map((call) => [call.name, call.isError]), [["bash", false], ["task_send", false]]);
+	assert.match(lastToolResult(model.requests[1]), /^Started background command b1 in a terminal; type into it with task_send\. Its output is written to .*b1\.log, and a message reports when it ends\.\n\n\[b1 is still running\.\]\n\nName\?$/);
+	assert.equal(lastToolResult(model.requests[2]), "[b1 exited with code 0.]\n\nhello bob");
+	// Give a second message time to arrive: there must be none.
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	assert.equal(model.requests.length, 3, "no exit message started another run");
+	assert.ok(!JSON.stringify(model.requests).includes("[Background command b1"), "the end was not also sent as a message");
+});
+
+test("/tasks send types a secret into the terminal; it reaches neither the model nor the session", { skip }, async () => {
+	const secret = "s3cret-for-mypi";
+	const { model, agent, pi } = await session(
+		[
+			() => ({ tool: "bash", args: { command: 'read -s -p "Password: " p; echo; echo "got ${#p} chars"', tty: true } }),
+			() => ({ text: "Type the password with /tasks send b1." }),
+		],
+		(event) => (event.method === "input" && /b1/.test(event.title) ? secret : undefined),
+	);
+	await pi.prompt("log in", 60_000);
+	assert.match(lastToolResult(model.requests[1]), /Password:$/);
+	const start = pi.events.length;
+	await pi.request({ type: "prompt", message: "/tasks send b1" });
+	// The command's end starts a run with its message.
+	await new Promise((resolve, reject) => {
+		const deadline = setTimeout(() => reject(new Error(`no run; stderr: ${pi.stderr().slice(-1000)}`)), 30_000);
+		const check = setInterval(() => {
+			if (pi.events.slice(start).some((event) => event.type === "agent_end")) {
+				clearInterval(check);
+				clearTimeout(deadline);
+				resolve();
+			}
+		}, 100);
+	});
+	const last = JSON.stringify(model.requests.at(-1));
+	assert.match(last, /Background command b1 .* exited with code 0/);
+	const everything = JSON.stringify(model.requests) + sessionText(agent);
+	assert.ok(!everything.includes(secret), "the secret is not in any request or the session");
+	const file = /written to (\S+b1\.log)/.exec(lastToolResult(model.requests[1]))[1];
+	assert.equal(readFileSync(file, "utf8"), `Password: \ngot ${secret.length} chars\n`, "the program got the secret");
+});
