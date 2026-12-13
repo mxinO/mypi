@@ -2,7 +2,7 @@
   "name": "mypi",
   "version": "0.1.0",
   "private": true,
-  "description": "A full-featured Pi harness assembled from popular community plugins, narrowed by config, resource selection and small patches",
+  "description": "A full-featured Pi harness: subagents, background commands, goals, todo, web tools and a command guard as Pi extensions",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -14,17 +14,21 @@
     "pi": "1.9.1"
   },
   "scripts": {
-    "test": "node --test tests/manifest.test.mjs tests/config.test.mjs tests/command-guard.test.mjs tests/agent-helpers.test.mjs tests/agent-core.test.mjs tests/shell-core.test.mjs tests/goal-core.test.mjs tests/contract.test.mjs",
+    "test": "node --test tests/manifest.test.mjs tests/config.test.mjs tests/command-guard.test.mjs tests/agent-helpers.test.mjs tests/agent-core.test.mjs tests/shell-core.test.mjs tests/goal-core.test.mjs tests/web-core.test.mjs tests/web-net.test.mjs tests/contract.test.mjs",
     "upgrade": "node scripts/upgrade.mjs",
     "patch": "patch-package --error-on-fail --error-on-warn",
     "test:live": "MYPI_LIVE=1 node --test --test-concurrency=1 tests/live.test.mjs"
   },
   "dependencies": {
-    "pi-google-workspace": "git+ssh://git@github.com/mxinO/pi-google-workspace.git#aa7b8204e17429a7b3a66d3d081bd1f878e2c8b9",
-    "pi-web-access": "0.48.0",
-    "proper-lockfile": "4.1.2"
+    "@mozilla/readability": "0.6.0",
+    "linkedom": "0.16.11",
+    "proper-lockfile": "4.1.2",
+    "turndown": "7.2.4",
+    "undici": "8.12.4",
+    "unpdf": "1.9.1"
   },
   "devDependencies": {
+    "@types/turndown": "5.0.6",
     "patch-package": "8.0.1"
   },
   "pi": {
@@ -32,8 +36,7 @@
       "./extensions/todo.ts",
       "./extensions/command-guard.ts",
       "./extensions/tasks.ts",
-      "./node_modules/pi-web-access/dist/index.js",
-      "./node_modules/pi-google-workspace/extension.ts"
+      "./extensions/web.ts"
     ],
     "skills": [],
     "prompts": []

@@ -6,7 +6,7 @@
 // See DESIGN.md "Configuration ownership" for the rules.
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import lockfile from "proper-lockfile";
 import { applyLeaves, isLocalSource, packageSource, restoreLeaves, substitute } from "./lib/config.mjs";
@@ -20,26 +20,20 @@ export function agentDirFor(env) {
 	return env.PI_CODING_AGENT_DIR ? resolve(env.PI_CODING_AGENT_DIR) : join(homedir(), ".pi", "agent");
 }
 
-/** Where pi-web-access 0.48.0 reads web-search.json (its utils.ts getWebSearchConfigDir). */
-export function webSearchPathFor(env, home = homedir()) {
-	if (env.PI_CODING_AGENT_DIR) return join(resolve(env.PI_CODING_AGENT_DIR), "web-search.json");
-	const legacy = join(home, ".pi", "web-search.json");
-	if (env.XDG_CONFIG_HOME) {
-		const xdg = join(env.XDG_CONFIG_HOME, "pi", "web-search.json");
-		if (existsSync(xdg)) return xdg;
-		return existsSync(legacy) ? legacy : xdg;
+/**
+ * The files mypi manages: one per template in `config/` (`settings.json` always, under Pi's lock),
+ * plus any an earlier install recorded whose template is gone, so their values are given back.
+ */
+function managedFiles(agentDir, repoDir, state) {
+	const templates = readdirSync(join(repoDir, "config")).filter((file) => file.endsWith(".json")).sort();
+	const files = templates.map((template) => {
+		const name = basename(template, ".json");
+		return { name, path: state.paths[name] ?? join(agentDir, template), template, locked: template === "settings.json" };
+	});
+	for (const [name, path] of Object.entries(state.paths)) {
+		if (!files.some((file) => file.name === name)) files.push({ name, path, template: undefined, locked: false });
 	}
-	const agent = join(home, ".pi", "agent", "web-search.json");
-	if (existsSync(agent)) return agent;
-	return existsSync(legacy) ? legacy : agent;
-}
-
-function managedFiles(env, agentDir) {
-	return [
-		{ name: "settings", path: join(agentDir, "settings.json"), template: "settings.json", locked: true },
-		{ name: "webSearch", path: webSearchPathFor(env), template: "web-search.json" },
-		{ name: "mcp", path: join(agentDir, "mcp.json"), template: "mcp.json" },
-	];
+	return files;
 }
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -93,9 +87,12 @@ const formatJson = (value, previousText) =>
  * The packages whose resources mypi's manifest loads, by dependency key and by their own
  * `package.json` name. A standalone `settings.json` entry for one of them is superseded by mypi's.
  */
+const REPLACED_PACKAGES = ["pi-web-access"];
+
 export function bundledPackageNames(repoDir) {
 	const pkg = JSON.parse(readFileSync(join(repoDir, "package.json"), "utf8"));
-	const names = new Set();
+	// Packages mypi replaced with its own extensions: a standalone entry would clash on tool names.
+	const names = new Set(REPLACED_PACKAGES);
 	for (const entry of Object.values(pkg.pi ?? {}).flat()) {
 		const match = typeof entry === "string" && entry.match(/^\.\/node_modules\/(@[^/]+\/[^/]+|[^/]+)\//);
 		if (!match) continue;
@@ -201,7 +198,7 @@ export function applyConfig({ mypiPath, env = process.env, dryRun = false, unins
 	state.created ??= {};
 	state.paths ??= {};
 	const stamp = now.toISOString().replace(/[:.]/g, "-");
-	const files = managedFiles(env, agentDir).map((file) => ({ ...file, path: state.paths[file.name] ?? file.path }));
+	const files = managedFiles(agentDir, repoDir, state);
 	const settings = files.find((file) => file.locked);
 	const release = dryRun ? undefined : lockSettings(settings.path);
 	try {
@@ -211,16 +208,23 @@ export function applyConfig({ mypiPath, env = process.env, dryRun = false, unins
 			const document = parseJson(text, file.path);
 			const prior = (state.leaves[file.name] ??= {});
 			let changes;
-			if (uninstall) {
+			// A file no longer templated is retired: its values are given back, as on uninstall.
+			const retired = !uninstall && !file.template;
+			if (uninstall || retired) {
 				changes = restoreLeaves(document, prior);
-				if (file === settings) changes.push(...restorePackages(document, state));
+				if (uninstall && file === settings) changes.push(...restorePackages(document, state));
 			} else {
 				const template = substitute(JSON.parse(readFileSync(join(repoDir, "config", file.template), "utf8")), { MYPI: mypiPath });
 				changes = applyLeaves(document, template, prior);
 				if (file === settings) changes.push(...applyPackages(document, state, mypiPath, agentDir, bundledPackageNames(repoDir)));
 				state.paths[file.name] = file.path;
 			}
-			const remove = uninstall && state.created[file.name] && Object.keys(document).length === 0;
+			const remove = (uninstall || retired) && state.created[file.name] && Object.keys(document).length === 0;
+			if (retired) {
+				delete state.paths[file.name];
+				delete state.leaves[file.name];
+				delete state.created[file.name];
+			}
 			const next = formatJson(document, text);
 			if (changes.length === 0 || (!remove && next === text)) continue;
 			if (!uninstall && text === undefined) state.created[file.name] = true;

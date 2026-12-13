@@ -10,15 +10,15 @@ import { makeAgentDir, probe, systemPrompt } from "./helpers/probe.mjs";
 
 const ACTIVE_TOOLS = [
 	"bash", "edit", "read", "write",
-	// pi-web-access (source_check off in its config)
-	"fetch_content", "get_search_content", "web_search",
+	// extensions/web.ts
+	"web_fetch", "web_search",
 	// extensions/tasks.ts (subagents and background commands; `bash` is overridden, see below)
 	"agent", "agent_send", "task_list", "task_stop",
 	// extensions/todo.ts
 	"todo_write",
 ];
 const INACTIVE_TOOLS = [
-	"find", "grep", "ls", "powershell", "web_enable",
+	"find", "grep", "ls", "powershell",
 	"update_goal", // extensions/goal.ts: active only while a goal runs
 ];
 const COMMANDS = [

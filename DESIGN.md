@@ -1,61 +1,38 @@
-# mypi: a full-featured Pi harness from popular community plugins
+# mypi: a full-featured Pi harness
 
 ## Goal
 
 Pi ships four tools (`read`, `bash`, `edit`, `write`) and MCP. Codex and Claude Code also give the
-model web search and fetch, subagents, a todo list and background shell tasks. `mypi` fills those
-gaps by **collecting existing popular Pi plugins and MCP servers** and narrowing each one down to
-what we need. Where no plugin matches what Claude Code and Codex do, and matching it would take a
-fork or a large patch, mypi writes a small tool of its own instead (todo list, command guard,
-subagents, background commands).
+model web search and fetch, subagents, a todo list, background shell tasks and goals. `mypi` fills
+those gaps with **its own Pi extensions**, each modelled on what Claude Code, Codex and DeepSeek
+Harness do for the same job, and held to the context they spend. It started by bundling popular
+community plugins and narrowing them; each was replaced once matching the official harnesses took
+more than configuration. It bundles no outside plugin: other Pi packages (Google Workspace, for
+example) are installed separately, next to it.
 
 Requirements:
 
-1. **One command installs everything**, plugins and their configuration, on a fresh machine.
-2. **Upstream updates stay mergeable.** Taking a new upstream version must be a version bump plus,
-   at worst, re-applying a small patch, never a hand-merge of a fork.
-3. The same install serves interactive `pi` and Pi workers driven over RPC (`pi --mode rpc`).
-4. No secrets in the repo.
+1. **One command installs it**, with its configuration, on a fresh machine.
+2. The same install serves interactive `pi` and Pi workers driven over RPC (`pi --mode rpc`).
+3. No secrets and no deployment-specific endpoints or models in the repo: those live in the
+   user's own settings.
 
-Non-goals: replacing a plugin that config or a small patch can fix; publishing to npm; supporting Pi versions other than the
-one pinned in `package.json` `engines`.
+Non-goals: publishing to npm; supporting Pi versions other than the one pinned in `package.json`
+`engines`.
 
-## How it is built: one Pi package that bundles other Pi packages
+## How it is built: one Pi package of mypi's own extensions
 
-`mypi` is an ordinary local Pi package. Pi's package docs allow a package to depend on other Pi
-packages and list their resources by `node_modules` path. `package.json`:
-
-- `dependencies` pins every upstream plugin to an **exact** version (no `^`).
-- The `pi` manifest lists **only the resources we keep**. Anything not listed (an upstream's
-  prompts, skills, or an extension file we do not want) never loads.
-- Host packages (`@earendil-works/pi-*`, `typebox`) stay out of `dependencies`, as Pi requires.
-
-Pi installs nothing for a local package, so the install script runs `npm ci` itself. Manifest
-entries name exact files, never directories (a directory without an index loads every `.js` in
-it), and Pi silently skips a missing path, so a test checks every entry. `.npmrc` sets
-`legacy-peer-deps=true`: plugins declare Pi itself as a peer, and npm would otherwise install a
-second copy of Pi into `node_modules`. `allow-git=root` permits the one git dependency.
-
-## Three ways to narrow a plugin, in order of preference
-
-1. **Configuration** the plugin already supports (its own config file, Pi settings keys). Upstream
-   updates cannot conflict with it; at worst a key is renamed, which the contract test catches.
-2. **Resource selection** in the `pi` manifest: keep some extension files, prompts or skills and
-   drop the rest. Also conflict-free.
-3. **A patch**, only when 1 and 2 cannot do it. Patches live in `patches/` as
-   [patch-package](https://github.com/ds300/patch-package) files keyed by package and version, and
-   are applied by an explicit `install.sh` step that fails on any patch that no longer applies. Each patch is small, does one thing, and starts with a comment
-   linking the upstream issue or PR that would make it unnecessary. When upstream merges the fix,
-   the patch is deleted.
-
-A failed patch is redone against the new version with patch-package's normal workflow (edit in
-`node_modules`, `npx patch-package <pkg>`).
+`mypi` is an ordinary local Pi package. Its `pi` manifest lists only `extensions/*.ts`;
+`dependencies` pins the few npm libraries they use (HTML and PDF extraction, an HTTP client, a
+lock) to **exact** versions. Host packages (`@earendil-works/pi-*`, `typebox`) stay out of
+`dependencies`, as Pi requires. Pi installs nothing for a local package, so the install script runs
+`npm ci` itself. Manifest entries name exact files, and Pi silently skips a missing path, so a test
+checks every entry.
 
 ## Context budget
 
-Every tool declaration and prompt guideline is sent on every request, so each plugin is held to
-what Claude Code and Codex give their models for the same job. Anything beyond that is switched
-off or rewritten through configuration; what has no switch is accepted rather than patched.
+Every tool declaration and prompt guideline is sent on every request, so each extension is held to
+what Claude Code and Codex give their models for the same job.
 
 Measured on the first request of a session (characters / 4):
 
@@ -63,11 +40,12 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~0.8k | ~3.1k | ~3.9k |
+| mypi | ~0.8k | ~2.8k | ~3.6k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
 subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and
-pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`).
+pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`), and
+pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
 The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k.
 
 ### Subagents are mypi's own
@@ -139,8 +117,8 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   branch; otherwise it is kept and named in the notification.
   Worktree commands run one at a time and retry on git lock errors.
 - **Usage**: each run's model usage is added to the parent's (`pi.appendUsage`, kind `subagent`).
-- Not included: named agent types, nested subagents. A child has no UI, so `pi-google-workspace`
-  refuses its confirm-gated writes; a parent started with `--api-key` or on a llama.cpp model cannot
+- Not included: named agent types, nested subagents. A child has no UI, so a plugin's
+  confirm-gated actions are refused in it; a parent started with `--api-key` or on a llama.cpp model cannot
   pass that to a child.
 
 **RPC hosts.** A host driving Pi over RPC must treat the `tasks` status (`ctx.ui.setStatus`, forwarded over RPC
@@ -275,19 +253,59 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 - **Tool activation** switches only when a goal starts or ends, never on pause and resume: a change
   of tools costs one prompt-cache miss on most providers.
 
+### Web tools are mypi's own
+
+mypi used one path of `pi-web-access@0.48.0` (a 30k-line bundle with ~40 search providers, a browser
+curator, cookie fetching, video, an MCP server): search through an OpenAI Responses
+`web_search`, and page fetching. Narrowing it would have meant keeping that whole surface loaded and
+re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in `web-core.ts` and
+`web-net.ts`) replaces it with two tools, as Claude Code's `WebSearch` and `WebFetch`.
+
+| | Claude Code | mypi |
+|---|---|---|
+| Search | `WebSearch {query, allowed_domains, blocked_domains}` | `web_search {queries (1-4), allowed_domains, blocked_domains}`: one Responses call per query, three at a time; an answer (cut at 8000 characters) and every source, cited first, `utm_source` removed |
+| Fetch | `WebFetch {url, prompt}`: a small model answers the prompt from the page | `web_fetch {url, prompt?}`: with `prompt`, the answer model answers from the page (labelled as derived, not checked); without, the page as markdown, cut at 20000 characters with the whole text in a private temp file |
+
+- **Configuration** is `mypi.web` in the user's global `settings.json` (never a project's, since a
+  cloned repository must not choose where the key goes): `endpoint`, `model` (need not be registered
+  in Pi) and `authProvider` (the key is read through Pi's model registry at each call and sent only
+  to `endpoint`) are required; `answerModel` (default `model`), `allowedDomains` / `blockedDomains`
+  for `web_fetch` are optional. mypi ships no endpoint or model. Missing settings or key are an
+  error at call time; the tools are always registered, and `web_fetch` without a prompt needs none. The Responses call honours proxy variables (it is
+  the user's own endpoint); page fetches do not.
+- **No internal fetches:** http and https only; no `localhost`, no user names in URLs; every
+  resolved address is checked (private, loopback, link-local, CGNAT, benchmark, multicast and
+  reserved IPv4; IPv6 loopback, unique and link-local, site-local, multicast, and forms carrying an
+  IPv4 address: mapped, compatible, NAT64, 6to4) in the connection's own lookup, so a name that
+  resolves differently later cannot slip through; literal addresses are checked before the request.
+  Redirects are followed by hand (at most 5), each hop checked again. Proxy variables are ignored: a
+  proxy would resolve internal names for us. A deny-list cannot protect internal hosts on public
+  addresses.
+- **Limits:** 30 s per fetch; a search or answer call fails after 60 s without new bytes or 180 s in
+  all; 5 MB per page and 20 MB per PDF, counted after
+  decompression; 100 PDF pages. PDF parsing is synchronous, so the timeout cannot stop it; the caps
+  bound it.
+- **Extraction:** `linkedom` + `@mozilla/readability` + `turndown`, falling back to the whole body
+  (without navigation, headers, footers, forms) when Readability finds too little; images become
+  their alt text; links are made absolute. PDFs through `unpdf`. Images, audio, video and archives are
+  refused with their type.
+- **Answers are data:** the answer model gets the question first and the page between `<page>`
+  delimiters it cannot close, with no tools. Every result is labelled web data, and mypi's own notes
+  (source, cut notice) come before the page, so a page cannot forge them.
+- **Replaced package:** a standalone `pi-web-access` package entry is superseded, since its tools
+  would clash with ours.
+
 ## What is in v1
 
 | Gap | Plugin (pinned) | Narrowing |
 |---|---|---|
-| Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search; `source_check` and its slash commands off. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
+| Web search and fetch | mypi's `extensions/web.ts` | Search through the user's OpenAI Responses `web_search` endpoint; see "Web tools are mypi's own". |
 | Subagents | mypi's `extensions/tasks.ts`, `agent.ts` | See "Subagents are mypi's own". |
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
-| Google Docs, Sheets, Slides | `pi-google-workspace` (ours, git dependency) | Its extension via the manifest; its MCP server via the managed `mcp.json` entry. Replaces the current separate install. |
 
-Search, todo, background commands and subagents were checked live in RPC mode (no UI) on Pi 1.9.1;
-`pi-google-workspace` is already in daily use.
+Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1.
 
 ## Configuration ownership
 
@@ -295,27 +313,28 @@ mypi writes only Pi's own config locations, never a plugin's private folder else
 
 Plugins read their configuration from Pi's agent directory (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`),
 which also holds the user's sign-ins and models, and some plugins write back to the same files
-(pi-web-access's curator saves `web-search.json`; Pi's `/mcp` saves `enabled`/`exposure`). So `mypi`
+(pi-web-access's curator saved `web-search.json`; Pi's `/mcp` saves `enabled`/`exposure`). So `mypi`
 never owns a whole file. It owns **leaf keys**:
 
 | File | Template | Managed leaves |
 |---|---|---|
 | `settings.json` | `config/settings.json` | the `mypi` entry in `packages` |
-| `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir) | `config/web-search.json` | every leaf in the template |
-| `mcp.json` | `config/mcp.json` | `mcpServers.google.command` / `args` / `description`; `exposure` only if absent |
 
+Each JSON file in `config/` is a template for the file of the same name; today only `settings.json`.
 A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-config.mjs`:
 
 - **Enforced on every run:** a managed leaf is set to the template value (templates may use
   `${MYPI}` for the installed package path). Change a managed value in `config/`, not by hand.
 - **Prior values are recorded** in `~/.pi/agent/.mypi/state.json` the first time a leaf is taken
   over (value, or "absent"). `--uninstall` restores exactly those, removes the `mypi` package entry
-  and restores package entries `mypi` superseded (the standalone `pi-google-workspace`).
-- **Superseded packages:** a `packages` entry whose resolved directory's `package.json` name is
-  `pi-google-workspace` is removed (and recorded), since `mypi` bundles it.
+  and restores package entries `mypi` superseded.
+- **Superseded packages:** a `packages` entry for `pi-web-access` (which `mypi` replaced; its tools
+  would clash) is removed and recorded. Other packages are the user's and are never touched.
+- **Retired templates:** a file recorded at an earlier install whose template is gone gets its
+  prior values back on the next install, as on `--uninstall`.
 - **Safe writes:** `settings.json` is written under the same `proper-lockfile` lock Pi uses; every
   file is written temp-file-then-rename on the symlink's real path, keeping the original mode
-  (`mcp.json` stays `0600`). Each run first copies the files it will change to
+  (a `0600` file stays `0600`). Each run first copies the files it will change to
   `~/.pi/agent/.mypi/backups/<timestamp>/` (mode `0700`), keeping the newest 10.
 - `--dry-run` prints the leaf changes and writes nothing. Re-running is idempotent.
 - No secrets: keys are `!command` sources that read Pi's own `auth.json` at request time.
@@ -341,13 +360,12 @@ would break them. So `install.sh` (also the update command, after `git pull`):
 5. Prunes releases older than the newest three **and** older than 7 days, so a long-running
    process keeps the files it already loaded.
 
-## Upgrading a plugin
+## Upgrading a dependency
 
 `npm run upgrade -- <pkg>@<version>`: bump the exact pin, refresh `package-lock.json`, re-apply
-patches (a patch that no longer applies fails the run), run the tests, commit. Then `install.sh`.
+patches if any (a patch that no longer applies fails the run), run the tests, commit. Then
+`install.sh`.
 
-Patch stability differs by plugin: `pi-web-access` ships its `.ts` sources; if it ever needs a
-patch, the manifest points at `index.ts` and the patch edits source, not `dist`.
 
 ## RPC hosts
 
@@ -364,13 +382,13 @@ they get `mypi` like interactive `pi`. Later, a worker can be isolated with
   `PI_CODING_AGENT_DIR` holding the managed configs and a fixed environment; a test-only extension
   reports the registered tools and commands, which must equal the expected sets exactly. An
   upstream that adds a tool or command fails until we decide to keep or drop it.
+- **Web (unit, with a local server):** address ranges, URL checks, redirects re-checked, domain
+  lists, byte caps, timeouts, Responses JSON and stream parsing, key scrubbing, extraction.
 - **Live (`MYPI_LIVE=1`, needs the user's `auth.json`/`models.json`, linked not copied):** one web
-  search, one todo update, a blocked forced `rm`, background commands and subagents (see their
+  search, web fetches (an answer, a cut page and its file, a refused local address), one todo update, a blocked forced `rm`, background commands and subagents (see their
   sections), each asserting the observable effect (a fresh source URL, todo state, a command's
   output file and notification, the child's answer).
 
-## Upstream work (optional, removes config or patches later)
+## Later
 
-- `pi-web-access`: accept a full Perplexity search URL (`perplexitySearchUrl`) and never send the
-  Perplexity key to `api.perplexity.ai` when only that URL is set. Then the hub's raw Perplexity
-  search becomes the primary search and GPT search the fallback.
+- A second `web_search` backend (a raw search API) behind the same settings.
