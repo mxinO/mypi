@@ -40,14 +40,14 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~0.8k | ~3.4k | ~4.2k |
+| mypi | ~0.8k | ~3.5k | ~4.3k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
 subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and
 pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`), and
 pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
 The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k; interactive commands
-(`bash`'s `tty` and `task_send`) ~0.3k; `goal_update` ~0.27k, offered in every request so the tool list
+(`bash`'s `tty` and `task_send`) ~0.3k; `goal_update` ~0.35k, offered in every request so the tool list
 never changes (see "Prompt cache").
 
 ### Subagents are mypi's own
@@ -293,9 +293,10 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart).
 - **The tool is always on**, goal or not, and refuses a call without an active goal. Switching it
   on and off with the goal changed the tool list at the head of the request, which costs a
-  prompt-cache miss for the whole conversation on most models (see "Prompt cache"); ~0.27k of
-  cached tokens per request is cheaper. A session saved while it was off gets it back at session
-  start, before any request.
+  prompt-cache miss for the whole conversation on most models (see "Prompt cache"); ~0.35k of
+  cached tokens per request is cheaper. A session saved by an older version, where a goal switched
+  it off, gets it back at session start and after `/tree`, before any request. To go without it,
+  start Pi with `--exclude-tools goal_update`.
 
 ### Web tools are mypi's own
 

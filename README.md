@@ -11,7 +11,7 @@ them, as one Pi package.
 Pi's popular plugins fill these gaps, but they were hard to rely on with today's models:
 
 - **They cost context.** With them, a session's first request was ~7.1k tokens. With mypi it is
-  ~4.2k (Pi alone: ~1.3k).
+  ~4.3k (Pi alone: ~1.3k).
 - **They work differently from what models are trained on.** Pi's todo plugins edit items by id.
   Codex, Claude Code and DeepSeek Harness send the whole list every time, which models know and
   which cannot drift.

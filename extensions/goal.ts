@@ -89,8 +89,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	};
 	// The tool stays on, goal or not: switching it on and off would change the tool list at the head of
 	// the request, a prompt-cache miss for the whole conversation on most models. Without an active goal
-	// it refuses (goalTexts.noGoal). A session saved while it was off restores without it: switched on
-	// at session start, before any request.
+	// it refuses (goalTexts.noGoal). Registering turns it on; this also turns it on after /tree, whose
+	// tool restore turns off a tool that an older version's goal switched off. Both run before any request.
 	const tool = () => {
 		const active = pi.getActiveTools();
 		if (!active.includes(TOOL)) pi.setActiveTools([...active, TOOL]);
@@ -209,7 +209,9 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		restore(startCtx, event.reason === "fork");
 	});
 	pi.on("session_tree", (_event, treeCtx) => {
-		if (enabled) restore(treeCtx, false);
+		if (!enabled) return;
+		tool();
+		restore(treeCtx, false);
 	});
 
 	// A goal the model has not been told about in this process (RPC, where the client starts the turn, or

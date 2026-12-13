@@ -1,8 +1,10 @@
 // goal_update through Pi itself, driven by a scripted model (tests/helpers/fake-model.mjs): the tool
 // list a request carries never changes across a goal, and without a goal the tool refuses.
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, test } from "node:test";
-import { goalTexts } from "../extensions/goal-core.ts";
+import { GOAL_KIND, goalTexts } from "../extensions/goal-core.ts";
 import { fakeModel, lastToolResult } from "./helpers/fake-model.mjs";
 import { makeAgentDir, startMypi } from "./helpers/probe.mjs";
 import { toolCalls } from "./helpers/pi-rpc.mjs";
@@ -40,6 +42,12 @@ test("goal_update is offered in every request, goal or not, and refuses without 
 	const during = toolCalls(await pi.prompt("go", 60_000));
 	assert.deepEqual(during.map((call) => [call.name, call.isError]), [["goal_update", false]]);
 	assert.equal(lastToolResult(model.requests[3]), goalTexts.marked("complete"), "the goal was completed");
+	const sessions = join(agent.root, "sessions");
+	const entries = readdirSync(sessions, { recursive: true })
+		.filter((name) => String(name).endsWith(".jsonl"))
+		.flatMap((name) => readFileSync(join(sessions, String(name)), "utf8").trim().split("\n").map((line) => JSON.parse(line)));
+	const saved = entries.filter((entry) => entry.type === "custom" && entry.customType === GOAL_KIND).at(-1)?.data;
+	assert.equal(saved?.status, "complete", "the session records the goal as complete");
 	await pi.prompt("thanks", 60_000);
 
 	assert.equal(model.requests.length, 5);
