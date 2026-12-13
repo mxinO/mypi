@@ -1,0 +1,31 @@
+{
+  "provider": "openai",
+  "openaiResponsesUrl": "https://responses.example.com/v1/responses",
+  "openaiApiKey": "!node -e 'process.stdout.write(JSON.parse(require(\"fs\").readFileSync(require(\"path\").join(process.env.PI_CODING_AGENT_DIR || require(\"os\").homedir() + \"/.pi/agent\", \"auth.json\"), \"utf8\")).hub.key)'",
+  "openaiSearchModel": "gpt-6.2",
+  "openaiSearchProviders": [],
+  "webSearch": {
+    "allowedProviders": [
+      "openai"
+    ]
+  },
+  "tools": {
+    "sourceCheck": {
+      "enabled": false
+    }
+  },
+  "commands": {
+    "websearch": {
+      "enabled": false
+    },
+    "curator": {
+      "enabled": false
+    },
+    "search": {
+      "enabled": false
+    },
+    "google-account": {
+      "enabled": false
+    }
+  }
+}

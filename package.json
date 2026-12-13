@@ -1,0 +1,44 @@
+{
+  "name": "mypi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A full-featured Pi harness assembled from popular community plugins, narrowed by config, resource selection and small patches",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "pi-package"
+  ],
+  "engines": {
+    "node": ">=22.19",
+    "npm": ">=12",
+    "pi": "1.9.1"
+  },
+  "scripts": {
+    "test": "node --test tests/manifest.test.mjs tests/config.test.mjs tests/command-guard.test.mjs tests/agent-helpers.test.mjs tests/agent-core.test.mjs tests/contract.test.mjs",
+    "upgrade": "node scripts/upgrade.mjs",
+    "patch": "patch-package --error-on-fail --error-on-warn",
+    "test:live": "MYPI_LIVE=1 node --test --test-concurrency=1 tests/live.test.mjs"
+  },
+  "dependencies": {
+    "pi-background-tasks": "2.6.10",
+    "pi-google-workspace": "git+ssh://git@github.com/mxinO/pi-google-workspace.git#aa7b8204e17429a7b3a66d3d081bd1f878e2c8b9",
+    "pi-web-access": "0.48.0",
+    "proper-lockfile": "4.1.2"
+  },
+  "devDependencies": {
+    "patch-package": "8.0.1"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/env-defaults.ts",
+      "./extensions/todo.ts",
+      "./extensions/command-guard.ts",
+      "./extensions/agent.ts",
+      "./node_modules/pi-web-access/dist/index.js",
+      "./node_modules/pi-background-tasks/dist/extensions/background-tasks.js",
+      "./node_modules/pi-google-workspace/extension.ts"
+    ],
+    "skills": [],
+    "prompts": []
+  }
+}

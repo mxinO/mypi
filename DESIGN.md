@@ -1,0 +1,296 @@
+# mypi: a full-featured Pi harness from popular community plugins
+
+## Goal
+
+Pi ships four tools (`read`, `bash`, `edit`, `write`) and MCP. Codex and Claude Code also give the
+model web search and fetch, subagents, a todo list and background shell tasks. `mypi` fills those
+gaps by **collecting existing popular Pi plugins and MCP servers** and narrowing each one down to
+what we need. Where no plugin matches what Claude Code and Codex do, and matching it would take a
+fork or a large patch, mypi writes a small tool of its own instead (todo list, command guard,
+subagents).
+
+Requirements:
+
+1. **One command installs everything**, plugins and their configuration, on a fresh machine.
+2. **Upstream updates stay mergeable.** Taking a new upstream version must be a version bump plus,
+   at worst, re-applying a small patch, never a hand-merge of a fork.
+3. The same install serves interactive `pi` and Pi workers driven over RPC (`pi --mode rpc`).
+4. No secrets in the repo.
+
+Non-goals: replacing a plugin that config or a small patch can fix; publishing to npm; supporting Pi versions other than the
+one pinned in `package.json` `engines`.
+
+## How it is built: one Pi package that bundles other Pi packages
+
+`mypi` is an ordinary local Pi package. Pi's package docs allow a package to depend on other Pi
+packages and list their resources by `node_modules` path. `package.json`:
+
+- `dependencies` pins every upstream plugin to an **exact** version (no `^`).
+- The `pi` manifest lists **only the resources we keep**. Anything not listed (an upstream's
+  prompts, skills, or an extension file we do not want) never loads.
+- Host packages (`@earendil-works/pi-*`, `typebox`) stay out of `dependencies`, as Pi requires.
+
+Pi installs nothing for a local package, so the install script runs `npm ci` itself. Manifest
+entries name exact files, never directories (a directory without an index loads every `.js` in
+it), and Pi silently skips a missing path, so a test checks every entry. `.npmrc` sets
+`legacy-peer-deps=true`: plugins declare Pi itself as a peer, and npm would otherwise install a
+second copy of Pi into `node_modules`. `allow-git=root` permits the one git dependency.
+
+## Three ways to narrow a plugin, in order of preference
+
+1. **Configuration** the plugin already supports (its own config file, Pi settings keys). Upstream
+   updates cannot conflict with it; at worst a key is renamed, which the contract test catches.
+2. **Resource selection** in the `pi` manifest: keep some extension files, prompts or skills and
+   drop the rest. Also conflict-free.
+3. **A patch**, only when 1 and 2 cannot do it. Patches live in `patches/` as
+   [patch-package](https://github.com/ds300/patch-package) files keyed by package and version, and
+   are applied by an explicit `install.sh` step that fails on any patch that no longer applies. Each patch is small, does one thing, and starts with a comment
+   linking the upstream issue or PR that would make it unnecessary. When upstream merges the fix,
+   the patch is deleted.
+
+A failed patch is redone against the new version with patch-package's normal workflow (edit in
+`node_modules`, `npx patch-package <pkg>`).
+
+## Context budget
+
+Every tool declaration and prompt guideline is sent on every request, so each plugin is held to
+what Claude Code and Codex give their models for the same job. Anything beyond that is switched
+off or rewritten through configuration; what has no switch is accepted rather than patched.
+
+Measured on the first request of a session (characters / 4):
+
+| | System prompt | Tools | Total |
+|---|---|---|---|
+| Pi alone | ~600 | ~700 | ~1.3k |
+| mypi, plugins as shipped | ~2.1k | ~5.0k | ~7.1k |
+| mypi | ~1.7k | ~3.7k | ~5.4k |
+
+Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
+subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below). Left as shipped:
+pi-background-tasks' guidance (~1k), which has no switch. The four subagent tools cost ~1.1k.
+
+### Subagents are mypi's own
+
+Claude Code, Codex and DeepSeek Harness run a subagent in the same process as the parent: a
+conversation in the same harness (same instructions, AGENTS.md, skills, MCP, safety policy, model).
+The popular Pi plugin (`pi-subagents`) runs its foreground children with no extensions at all, so a
+child had none of mypi (no guard, no rule, no web; checked live: a child deleted a directory with
+`rm -rf`), and it ships a detached runner and a dozen supervisor features. mypi's subagents
+(`extensions/agent.ts` on Pi's SDK, lifecycle in `extensions/agent-core.ts`) match the references:
+
+| Capability | Claude Code | Codex (`multi_agent`) | mypi |
+|---|---|---|---|
+| Start | `Agent`, background, notified | `spawn_agent` returns an id | `agent` returns an id; background only |
+| Fresh or fork | fresh; `fork` type | fork by default | fresh; `fork: true` |
+| Model / effort | when asked; enum of aliases | when asked, fresh only | `thinking`, and `model` as an enum of the models listed in settings (`subagents.models`, with the user's notes; absent without a list); when asked, not with fork |
+| Wait | none: the report starts a turn | `wait_agent` | none: the report starts a turn |
+| Steer, interrupt | `SendMessage` | `send_input`, `interrupt` | `agent_send`, `interrupt` |
+| Continue a finished or stopped child | `SendMessage` | `send_input` / `resume_agent` | `agent_send` (reopens its saved session) |
+| Stop | `TaskStop` | `close_agent` | `agent_stop`; the user: `/agents stop <id>` |
+| List | `/tasks` | `list_agents` | `agent_list` (status, latest activity, session file); `/agents` |
+| Isolation | `isolation: "worktree"` | cloud | `isolation: "worktree"` |
+| Depth, concurrency | 1 | limits | 1; 4 running, the rest queued |
+| Named agent types | `.claude/agents` | roles | not included: Pi has no agent-definition format; a role is a prompt |
+
+- **The child** is an in-process session built the way Pi's CLI builds one
+  (`createAgentSessionServices` + `createAgentSessionRuntime`): the user's settings and packages,
+  the parent's CLI resource flags (`-e`, `--no-extensions`, `--no-mcp`, skills, system-prompt
+  flags; read with Pi's own `parseArgs`), Pi's built-in MCP / codemode / tool_search extensions,
+  the parent's project trust, model and thinking level, and the parent's active tools (so `--tools`
+  carries over) minus the four agent tools (`excludeTools`, a hard registry filter: children cannot
+  start children). It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
+  costs ~150 MB and ~0.5 s. The runtime is disposed after every run, which runs `session_shutdown`,
+  so the child's MCP servers, timers and background tasks stop (the child is told so). Tasks and
+  messages are sent as text: a leading `/` is not a command.
+- **Every end is reported once.** Each run of a child is one function that ends in one settle step:
+  it sets the final status (`done`, `failed`, `stopped`) and sends at most one notification, a
+  `mypi-agent` message that starts the parent's next turn when idle and joins the current run as a
+  follow-up when busy. `agent_stop` waits for that settle and reports the real status (a child that
+  had already finished is reported done, and its report is still delivered); its own stop sends no
+  notification unless the call was aborted. A stop by the user, a failure, a failed start, and a
+  child the parent's restart stopped are all reported. Stall notices: a child with no model output
+  or tool activity for 10 minutes, or one tool call running for 30, is reported once (again only
+  after new activity); it keeps running.
+- **No lost message.** A message to a running child is queued with Pi's steer; before a run ends,
+  every pending send is awaited and anything left in the child's queue (or arriving while it ends)
+  starts another prompt or run. `interrupt` aborts the step and handles the message in the same
+  run. A queued child takes its messages with its task.
+- **Confirmed delivery.** A notification is pending until its message appears in the parent's
+  transcript (`message_end`). After each parent run it is sent again: Esc and RPC's `clear_queue`
+  drop queued messages, and one sent as a run ends can miss it. After Esc it is added without
+  starting a run, so the interrupt holds. A `context` handler drops a duplicate when the original
+  survives too. Print and JSON mode end when the run settles, so an `agent_before_settle` handler
+  holds the run until the children report and hands the reports to the model; SIGINT, SIGTERM and
+  SIGHUP stop the children during that wait.
+- **Saved sessions.** A child's session is saved in `<parent session dir>/<parent id>.agents/`
+  (Pi lists sessions one level deep, so they stay out of `/resume`), with the parent as
+  `parentSession`; a parent without a session file keeps them in memory. The registry is saved as
+  `mypi-agent` entries in the parent session and rebuilt from the entries this session owns (a
+  `/fork`ed session does not adopt them). `/reload`, `/new`, `/resume`, `/fork` and quitting stop
+  running children; reopening the session reports them with the next message, once.
+- **Fork** seeds the child with the parent's context up to, not including, the message holding the
+  call, without subagent notifications; the model and thinking level are the parent's (a history
+  may not replay on another model family).
+- **Worktree** isolation adds `git worktree add -b mypi/agent-<session>-<id>` from HEAD under
+  `<git common dir>/mypi-worktrees/`; the child works there and is told the path it replaces.
+  After each run a worktree whose HEAD is unchanged and whose status shows nothing but untracked
+  `.pi/tasks/` output is removed with its branch; otherwise it is kept and named in the notification.
+  Worktree commands run one at a time and retry on git lock errors.
+- **Usage**: each run's model usage is added to the parent's (`pi.appendUsage`, kind `subagent`).
+- Not included: named agent types, nested subagents. A child has no UI, so `pi-google-workspace`
+  refuses its confirm-gated writes; a parent started with `--api-key` or on a llama.cpp model cannot
+  pass that to a child.
+
+**RPC hosts.** A host driving Pi over RPC must treat the `agents` status (`ctx.ui.setStatus`, forwarded over RPC
+while any child is queued or running) as busy, or its idle reap stops the children. Its
+`clear_queue` is covered by confirmed delivery.
+
+The model-facing text (tool descriptions, notifications, the child's note) was drafted from Codex's,
+Claude Code's and DeepSeek's and reviewed in four rounds by Claude Sonnet, Claude Fable, GPT and
+Gemini. The live tests check a report starting a turn, the child's system prompt, the guard inside a
+child, two parallel children, stop then continue with context, interrupt, fork, worktree (kept and
+removed), a failed start, print mode, a report surviving Esc and `clear_queue`, and a restart notice.
+
+### The todo tool is mypi's own
+
+Every popular Pi todo plugin edits items
+by id; Codex (`update_plan`), Claude Code (`TodoWrite`) and DeepSeek Harness (`todo_write`) all
+send the whole list on every call, which models are trained on and which cannot drift. The only
+whole-list Pi plugin hard-codes a Chinese reminder that rewrites the system prompt (a cache miss).
+A whole-list tool is ~40 lines on `pi.registerTool` alone, so owning it is cheaper than patching.
+
+- `todo_write({ todos: [{ content, status }] })`, statuses `pending | in_progress | completed`:
+  DeepSeek's names, Claude's fields minus `activeForm`. Unknown item keys are ignored, not errors.
+- Stateless: the latest list is the latest call; Pi's compaction summary keeps progress and next
+  steps. Rejects empty or duplicate content; returns counts as a cheap check.
+- Guidance lives only in the tool definition (~200 tokens); nothing is added to the system prompt.
+  Several `in_progress` items are allowed "only while work runs concurrently" (background tasks).
+- The wording was drafted from the three references and reviewed independently by Claude Sonnet,
+  Claude Fable, GPT (Codex) and Gemini (Pi); the live test runs it on Gemini, Claude and GPT.
+
+### The command guard is mypi's own
+
+Pi runs every tool call with the user's permissions and has no safety text. Claude Code and Codex,
+even in their most permissive modes, keep two layers, and `extensions/command-guard.ts` adds both:
+
+- **A code guard, ported from Codex** (`is_dangerous_command.rs`; Codex refuses it outright when
+  approvals are off). A `bash` or `bg_run` command that runs `rm` with `-f`/`--force` is blocked
+  before it runs, including inside pipes, `&&`, `if`/`for`/function bodies, `$(...)`, backticks,
+  `<(...)`, `bash -c`, a here-document fed to a shell, `trap`, and wrappers with their options
+  (`sudo`, `doas`, `env`, `xargs`, `find -exec`, `timeout`, `nice`, `command`, `exec`, `time`). It
+  reads literal script text only: `rm -r` without force, `find -delete`, `git clean`, script files,
+  a script piped into a shell, `eval` and `$cmd -rf` pass. It is a guard against accidents, not a
+  sandbox. The popular Pi
+  permission plugin (`@gotgenes/pi-permission-system`, ~23k lines, 51 majors, dialogs that deny
+  in headless runs) is far larger than this one rule needs.
+- **One system-prompt rule** (~90 tokens), close to Claude Code's: deleting files the agent did not
+  create, discarding uncommitted changes and force-pushing only when the user asked for that
+  result; otherwise a reversible step or ask; look before deleting; cleaning up its own files is
+  fine. It does not mention the guard, so it never reads as a promise that dangerous commands are
+  caught, and the block message names no way around the block.
+
+Both texts were reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini. The unit
+tests port Codex's cases; the live test checks the block on Gemini, Claude and GPT.
+
+## What is in v1
+
+| Gap | Plugin (pinned) | Narrowing |
+|---|---|---|
+| Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search; `source_check` and its slash commands off. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
+| Subagents | mypi's `extensions/agent.ts` | See "Subagents are mypi's own". |
+| Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
+| Background shell tasks | `pi-background-tasks@2.6.10` (ISC) | Manifest: `background-tasks.js` only; its `anthropic-attribution.js` replaces Pi's `anthropic` provider and is not loaded. Environment: `PI_BG_FEATURES=process` (no delegate, Fusion, attested runs or attribution), no shell telemetry wrapping, no update check. It writes task output under `.pi/tasks/` in the project. Declares Pi 0.81–0.84 only; works on 1.9.1 (live test). |
+| Google Docs, Sheets, Slides | `pi-google-workspace` (ours, git dependency) | Its extension via the manifest; its MCP server via the managed `mcp.json` entry. Replaces the current separate install. |
+
+Search, todo, background tasks and subagents were checked live in RPC mode (no UI) on Pi 1.9.1;
+`pi-google-workspace` is already in daily use.
+
+## Configuration ownership
+
+mypi writes only Pi's own config locations, never a plugin's private folder elsewhere.
+
+Plugins read their configuration from Pi's agent directory (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`),
+which also holds the user's sign-ins and models, and some plugins write back to the same files
+(pi-web-access's curator saves `web-search.json`; Pi's `/mcp` saves `enabled`/`exposure`). So `mypi`
+never owns a whole file. It owns **leaf keys**:
+
+| File | Template | Managed leaves |
+|---|---|---|
+| `settings.json` | `config/settings.json` | the `mypi` entry in `packages` |
+| `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir) | `config/web-search.json` | every leaf in the template |
+| `mcp.json` | `config/mcp.json` | `mcpServers.google.command` / `args` / `description`; `exposure` only if absent |
+
+A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-config.mjs`:
+
+- **Enforced on every run:** a managed leaf is set to the template value (templates may use
+  `${MYPI}` for the installed package path). Change a managed value in `config/`, not by hand.
+- **Prior values are recorded** in `~/.pi/agent/.mypi/state.json` the first time a leaf is taken
+  over (value, or "absent"). `--uninstall` restores exactly those, removes the `mypi` package entry
+  and restores package entries `mypi` superseded (the standalone `pi-google-workspace`).
+- **Superseded packages:** a `packages` entry whose resolved directory's `package.json` name is
+  `pi-google-workspace` is removed (and recorded), since `mypi` bundles it.
+- **Safe writes:** `settings.json` is written under the same `proper-lockfile` lock Pi uses; every
+  file is written temp-file-then-rename on the symlink's real path, keeping the original mode
+  (`mcp.json` stays `0600`). Each run first copies the files it will change to
+  `~/.pi/agent/.mypi/backups/<timestamp>/` (mode `0700`), keeping the newest 10.
+- `--dry-run` prints the leaf changes and writes nothing. Re-running is idempotent.
+- No secrets: keys are `!command` sources that read Pi's own `auth.json` at request time.
+
+Environment-only switches (pi-background-tasks reads `PI_BG_FEATURES` etc. only from the
+environment) are set by `mypi`'s own first extension, `extensions/env-defaults.ts`, before the
+plugins activate; a value the user exports wins.
+
+## One-command install, and upgrades that do not break running Pi processes
+
+```sh
+git clone git@github.com:mxinO/mypi.git && mypi/install.sh
+```
+
+An RPC host may keep Pi workers running for hours, on several machines sharing one home directory, and the plugins
+load modules lazily from `node_modules`. Reinstalling in place (`npm ci` deletes `node_modules`)
+would break them. So `install.sh` (also the update command, after `git pull`):
+
+1. Checks `node`, `npm` and `pi` versions against `package.json` `engines`.
+2. Copies the repo's tracked and unignored files into a new release directory
+   `~/.pi/mypi/releases/<timestamp>-<sha>/` and runs `npm ci` there, then
+   `npx patch-package --error-on-fail --error-on-warn` as an explicit step.
+3. Runs the offline tests in the release (manifest, config, contract). Any failure stops here and
+   leaves the active release untouched.
+4. Atomically repoints `~/.pi/mypi/current` at the new release, then runs `apply-config`, which
+   registers `~/.pi/mypi/current` in `settings.json` `packages`.
+5. Prunes releases older than the newest three **and** older than 7 days, so a long-running
+   process keeps the files it already loaded.
+
+## Upgrading a plugin
+
+`npm run upgrade -- <pkg>@<version>`: bump the exact pin, refresh `package-lock.json`, re-apply
+patches (a patch that no longer applies fails the run), run the tests, commit. Then `install.sh`.
+
+Patch stability differs by plugin: `pi-web-access` ships its `.ts` sources; if it ever needs a
+patch, the manifest points at `index.ts` and the patch edits source, not `dist`.
+
+## RPC hosts
+
+None needed for v1: Pi workers started over RPC load the user's Pi settings, so on hosts sharing `~/.pi`
+they get `mypi` like interactive `pi`. Later, a worker can be isolated with
+`--no-extensions -e ~/.pi/mypi/current`.
+
+## Tests
+
+- **Manifest:** every manifest entry exists and is a file; no `node_modules/@earendil-works`.
+- **Config (unit):** leaf merge, `${MYPI}` substitution, prior-value recording and `--uninstall`
+  round trip, superseded package removal and restore, mode and symlink preserved, idempotence.
+- **Contract (offline):** `pi --mode rpc --no-extensions --no-mcp -e <release>` with a temporary
+  `PI_CODING_AGENT_DIR` holding the managed configs and a fixed environment; a test-only extension
+  reports the registered tools and commands, which must equal the expected sets exactly. An
+  upstream that adds a tool or command fails until we decide to keep or drop it.
+- **Live (`MYPI_LIVE=1`, needs the user's `auth.json`/`models.json`, linked not copied):** one web
+  search, one todo update, a blocked forced `rm`, one background task, and subagents (see
+  "Subagents are mypi's own"), each asserting the
+  observable effect (a fresh source URL, todo state, the task's output line, the child's answer).
+
+## Upstream work (optional, removes config or patches later)
+
+- `pi-web-access`: accept a full Perplexity search URL (`perplexitySearchUrl`) and never send the
+  Perplexity key to `api.perplexity.ai` when only that URL is set. Then the hub's raw Perplexity
+  search becomes the primary search and GPT search the fallback.

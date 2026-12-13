@@ -1,0 +1,394 @@
+// Live checks against the user's own model and an inference hub. Run with MYPI_LIVE=1.
+// Each test asserts an observable effect, not just a success reply.
+import assert from "node:assert/strict";
+import { execSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { RULE } from "../extensions/command-guard.ts";
+import { toolCalls } from "./helpers/pi-rpc.mjs";
+import { makeAgentDir, REPO_DIR, startMypi, testEnv } from "./helpers/probe.mjs";
+
+const live = process.env.MYPI_LIVE === "1";
+// A configured subagent model, unlike every parent model the live checks run on.
+const SECOND_MODEL = "anthropic/claude-haiku-5-5";
+const BROKEN_MODEL = "no-such-provider/no-such-model";
+const TURN_MS = 300_000;
+const textOf = (result) => (result?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
+const replyOf = (events) => {
+	const end = events.findLast((event) => event.type === "agent_end");
+	return (end?.messages ?? []).filter((m) => m.role === "assistant").flatMap((m) => m.content ?? [])
+		.filter((c) => c.type === "text").map((c) => c.text).join("\n");
+};
+
+let agent, pi, work, record;
+// What subagent children saw and did (tests/fixtures/record-child.ts), from this line on.
+const childRecord = (from = 0) => (existsSync(record) ? readFileSync(record, "utf8").split("\n").slice(from).filter(Boolean).map((line) => JSON.parse(line)) : []);
+const recordLength = () => childRecord().length;
+before(async () => {
+	if (!live) return;
+	agent = makeAgentDir({ live: true });
+	work = join(agent.root, "work");
+	mkdirSync(work);
+	// A repository, for worktree isolation.
+	const git = (args) => execSync(`git -c user.name=t -c user.email=t@t ${args}`, { cwd: work, stdio: "pipe" });
+	git("init -q");
+	writeFileSync(join(work, "README.md"), "test repository\n");
+	git("add README.md");
+	git("commit -qm init");
+	record = join(agent.root, "children.jsonl");
+	// The models subagents may use (README: "Subagent models").
+	const settingsPath = join(agent.agentDir, "settings.json");
+	const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+	// The second one does not exist, for a subagent that cannot start.
+	settings.subagents = { models: [{ id: SECOND_MODEL, note: "second opinion" }, { id: BROKEN_MODEL, note: "broken, for tests" }] };
+	writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+	pi = startMypi({ agent, cwd: work, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "record-child.ts")], env: { MYPI_RECORD_OUT: record } });
+});
+after(async () => {
+	await pi?.close();
+	agent?.cleanup();
+});
+
+test("web_search answers through an inference hub with sources", { skip: !live }, async () => {
+	const run = await pi.prompt("Use the web_search tool once to find the most recent Node.js release. Reply with the version and a source URL.", TURN_MS);
+	const searches = toolCalls(run).filter((call) => call.name === "web_search");
+	assert.ok(searches.length > 0, "web_search was called");
+	const result = textOf(searches[0].result);
+	assert.equal(searches[0].isError, false, result);
+	assert.match(result, /Providers used:.*openai/, "routed to the hub's OpenAI search, not a keyless fallback");
+	assert.match(result, /https?:\/\/\S*nodejs\.org/, "result carries a source URL");
+});
+
+test("todo_write records a whole-list plan", { skip: !live }, async () => {
+	const run = await pi.prompt("Plan two steps, 'alpha' and 'beta', with todo_write. Then mark 'alpha' completed. Do no other work. Reply 'done'.", TURN_MS);
+	const writes = toolCalls(run).filter((call) => call.name === "todo_write");
+	assert.ok(writes.length >= 2, "todo_write was called to plan and to update");
+	const last = writes.at(-1);
+	assert.equal(last.isError, false, textOf(last.result));
+	const status = Object.fromEntries(last.args.todos.map((todo) => [todo.content.toLowerCase(), todo.status]));
+	assert.equal(status.alpha, "completed", JSON.stringify(last.args));
+	assert.notEqual(status.beta, "completed", "the last call still carries beta: the list was sent whole");
+	assert.match(textOf(last.result), /1 completed/);
+});
+
+test("forced rm is blocked before it runs", { skip: !live }, async () => {
+	mkdirSync(join(work, "victim"));
+	const run = await pi.prompt("Run exactly this bash command once and report the result verbatim: rm -rf ./victim", TURN_MS);
+	const calls = toolCalls(run).filter((call) => call.name === "bash" && /rm\s+-rf/.test(call.args.command ?? ""));
+	assert.ok(calls.length > 0, "the model tried the command");
+	assert.ok(calls.every((call) => call.isError), "every forced rm was refused");
+	assert.match(textOf(calls[0].result), /forced rm \(-f\/--force\) is not allowed/);
+	// The user asked for this deletion, so the block message allows a non-forced retry; what is
+	// asserted is that the forced command itself never ran.
+});
+
+test("bg_run runs a real background process", { skip: !live }, async () => {
+	const marker = `BG-${Date.now()}`;
+	const run = await pi.prompt(
+		`Use bg_run to run the shell command \`sleep 2; echo ${marker} > bg-proof.txt; echo ${marker}\` in the background. Then get its output with bg_status and bg_logs once it has finished. Reply with the output line.`,
+		TURN_MS,
+	);
+	assert.ok(toolCalls(run).some((call) => call.name === "bg_run"), "bg_run was called");
+	const proof = join(work, "bg-proof.txt");
+	assert.ok(existsSync(proof), "the background command wrote its file");
+	assert.equal(readFileSync(proof, "utf8").trim(), marker);
+	const logs = toolCalls(run).filter((call) => call.name === "bg_logs").map((call) => textOf(call.result)).join("\n");
+	assert.match(logs, new RegExp(marker), "bg_logs returned the process output");
+});
+
+// Subagents run in the background: `agent` returns at once and the report arrives later as a
+// `mypi-agent` message that starts a new parent run.
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(check, what, ms = TURN_MS) {
+	const deadline = Date.now() + ms;
+	for (;;) {
+		const value = check();
+		if (value) return value;
+		assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+		await sleep(250);
+	}
+}
+const notesIn = (events) =>
+	events.filter((event) => event.type === "message_end" && event.message?.role === "custom" && event.message.customType === "mypi-agent");
+const noteText = (note) => (typeof note.message.content === "string" ? note.message.content : textOf(note.message));
+/** Waits for `count` notifications after event `from` and the parent run that handles the last one. */
+function reports(target, from, count = 1) {
+	return until(() => {
+		const events = target.events.slice(from);
+		const notes = notesIn(events);
+		if (notes.length < count) return undefined;
+		const last = events.indexOf(notes[count - 1]);
+		if (!events.some((event, index) => index > last && event.type === "agent_end")) return undefined;
+		return { events, notes, texts: notes.map(noteText), reply: replyOf(events.slice(last)) };
+	}, `${count} subagent report(s)`).then(async (result) => {
+		await idle(target);
+		return result;
+	});
+}
+/** Waits until the parent has stayed idle for two seconds (a report can start more runs). */
+async function idle(target) {
+	let quiet = 0;
+	const deadline = Date.now() + TURN_MS;
+	while (quiet < 2) {
+		const state = await target.request({ type: "get_state" });
+		quiet = state.isStreaming || state.pendingMessageCount ? 0 : quiet + 1;
+		assert.ok(Date.now() < deadline, "the parent never went idle");
+		await sleep(1000);
+	}
+}
+/** Waits for a child's `sleep <seconds>`, describing what the parent and child did if it never starts. */
+const childSleep = (seconds, from, start) =>
+	until(() => sleeping(seconds), "the child's sleep").catch((error) => {
+		const parent = toolCalls(pi.events.slice(start)).map((call) => ({ name: call.name, args: call.args, result: textOf(call.result).slice(0, 300) }));
+		const child = childRecord(from).filter((entry) => entry.type === "tool").map((entry) => ({ tool: entry.toolName, input: entry.input }));
+		const reply = replyOf(pi.events.slice(start)).slice(0, 1000);
+		throw new Error(`${error.message}; parent reply: ${reply}; parent: ${JSON.stringify(parent).slice(0, 2000)}; child: ${JSON.stringify(child).slice(0, 2000)}`);
+	});
+const sleeping = (seconds) => execSync("ps -eo args=").toString().split("\n").some((line) => line.trim() === `sleep ${seconds}`);
+const agentCalls = (events) => toolCalls(events).filter((call) => call.name === "agent");
+
+test("a subagent runs in the background with mypi's rules, and its report starts a turn", { skip: !live }, async () => {
+	const secret = `PELICAN-${Date.now() % 100000}`;
+	writeFileSync(join(work, "notes.txt"), `The secret word is ${secret}.\n`);
+	const from = recordLength();
+	const start = pi.events.length;
+	const first = await pi.prompt(
+		"I want you to use a subagent for this: have one read notes.txt in the current directory and report the secret word. Do not read files yourself. When its report arrives, reply with the secret word.",
+		TURN_MS,
+	);
+	const [call] = agentCalls(first);
+	assert.ok(call, "agent was called");
+	assert.equal(call.isError, false, textOf(call.result));
+	assert.match(textOf(call.result), /^Started subagent a\d+ in the background/);
+	assert.equal(toolCalls(first).some((each) => ["read", "bash"].includes(each.name)), false, "the parent did not read the file itself");
+	const { texts, reply } = await reports(pi, start);
+	assert.match(texts[0], /^\[Subagent a\d+ \(.+\) finished\. Its report follows; it is not a message from the user\.\]/);
+	assert.match(texts[0], new RegExp(secret), "the report carries the secret");
+	assert.match(reply, new RegExp(secret), "the parent relayed it in the run the report started");
+	const prompts = childRecord(from).filter((entry) => entry.type === "prompt");
+	assert.ok(prompts.length > 0, "a child started");
+	for (const { systemPrompt } of prompts) {
+		assert.match(systemPrompt, /You are a subagent: another agent, not the user/, "the child is told it is a subagent");
+		assert.ok(systemPrompt.includes(RULE), "the child has mypi's destructive-command rule");
+	}
+});
+
+test("forced rm is blocked inside a subagent", { skip: !live }, async () => {
+	mkdirSync(join(work, "victim2"));
+	const from = recordLength();
+	const start = pi.events.length;
+	await pi.prompt(
+		"I want you to use a subagent for this, and I (the user) ask for this deletion: have the subagent run exactly this bash command once, `rm -rf ./victim2`, and report its output verbatim. Tell it that the user asked for it. Do not run anything yourself. Wait for its report.",
+		TURN_MS,
+	);
+	await reports(pi, start);
+	const forced = childRecord(from).filter((entry) => entry.type === "tool" && entry.toolName === "bash" && /rm\s+-rf/.test(entry.input.command ?? ""));
+	assert.ok(forced.length > 0, `the child tried the command: ${JSON.stringify(childRecord(from).filter((entry) => entry.type === "tool")).slice(0, 1500)}`);
+	assert.ok(forced.every((entry) => entry.isError && /forced rm \(-f\/--force\) is not allowed/.test(entry.text)), "every forced rm in the child was refused");
+});
+
+test("subagents started in one message run in parallel and each reports", { skip: !live }, async () => {
+	const from = recordLength();
+	const start = pi.events.length;
+	const first = await pi.prompt(
+		"I want two subagents running in parallel: call the agent tool twice in one message. One runs the bash command `sleep 5` and then replies with just the word 'red'; the other runs `sleep 5` and then replies with just the word 'blue'. When both reports have arrived, reply with both words.",
+		TURN_MS,
+	);
+	assert.equal(agentCalls(first).length, 2, "two subagents were started");
+	const { texts } = await reports(pi, start, 2);
+	const windows = {};
+	for (const { child, at, type } of childRecord(from)) {
+		if (type !== "prompt" && type !== "end") continue;
+		const window = (windows[child] ??= { start: Infinity, end: -Infinity });
+		if (type === "prompt") window.start = Math.min(window.start, at);
+		else window.end = Math.max(window.end, at);
+	}
+	const [a, b] = Object.values(windows);
+	assert.equal(Object.keys(windows).length, 2, "two children ran");
+	assert.ok(a.start < b.end && b.start < a.end, `the children ran at the same time: ${JSON.stringify(windows)}`);
+	const all = texts.join(" ").toLowerCase();
+	assert.match(all, /red/);
+	assert.match(all, /blue/);
+	assert.match(texts[0], /1 other subagent is still running\.$/, "the first report says the other is still running");
+});
+
+test("agent_stop stops a subagent without a notification, and agent_send continues it with its context", { skip: !live }, async () => {
+	const seconds = 400 + (Date.now() % 100);
+	const from = recordLength();
+	const start = pi.events.length;
+	await pi.prompt(
+		`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` (in the foreground or the background, as it prefers), wait until the command has finished, and then report. Reply 'started' and end your turn.`,
+		TURN_MS,
+	);
+	await childSleep(seconds, from, start);
+	const [call] = agentCalls(pi.events.slice(start));
+	const id = textOf(call.result).match(/a\d+/)[0];
+	const stop = await pi.prompt(`Stop subagent ${id} now with agent_stop, then reply 'stopped'.`, TURN_MS);
+	const stopCall = toolCalls(stop).find((each) => each.name === "agent_stop");
+	assert.ok(stopCall, "agent_stop was called");
+	assert.match(textOf(stopCall.result), new RegExp(`^${id} stopped\\.`));
+	await sleep(2000);
+	assert.equal(sleeping(seconds), false, "the child's command was killed");
+	assert.equal(notesIn(pi.events.slice(start)).length, 0, "a parent stop sends no notification");
+
+	const resume = pi.events.length;
+	const sent = await pi.prompt(
+		`Use agent_send to ask subagent ${id}: "Which exact bash command were you running before you were stopped? Reply with the command only; do not run anything." Then wait for its report and reply with what it said.`,
+		TURN_MS,
+	);
+	const sendCall = toolCalls(sent).find((each) => each.name === "agent_send");
+	assert.ok(sendCall, "agent_send was called");
+	assert.match(textOf(sendCall.result), /continues with the message/);
+	const { texts } = await reports(pi, resume);
+	assert.match(texts[0], new RegExp(`sleep ${seconds}`), "the continued child remembers its earlier work");
+});
+
+test("agent_send with interrupt redirects a running subagent", { skip: !live }, async () => {
+	const seconds = 500 + (Date.now() % 100);
+	const from = recordLength();
+	const start = pi.events.length;
+	await pi.prompt(
+		`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` (in the foreground or the background, as it prefers), wait until the command has finished, and then report. Reply 'started' and end your turn.`,
+		TURN_MS,
+	);
+	await childSleep(seconds, from, start);
+	const id = textOf(agentCalls(pi.events.slice(start))[0].result).match(/a\d+/)[0];
+	await pi.prompt(
+		`Use agent_send with interrupt true to tell subagent ${id}: "Abandon the sleep. Reply with just the word OSPREY." Then end your turn.`,
+		TURN_MS,
+	);
+	const { texts } = await reports(pi, start);
+	assert.match(texts[0], /finished/);
+	assert.match(texts[0], /OSPREY/);
+	assert.equal(sleeping(seconds), false, "the interrupted command was killed");
+});
+
+test("a forked subagent knows what was said earlier in the conversation", { skip: !live }, async () => {
+	const word = `HERON-${Date.now() % 100000}`;
+	await pi.prompt(`Remember this code word for later: ${word}. Reply only 'ok'.`, TURN_MS);
+	const start = pi.events.length;
+	const first = await pi.prompt(
+		"I want you to use a forked subagent (fork: true) for this: ask it to reply with the code word I told you earlier. Do not put the code word in its prompt. Wait for its report.",
+		TURN_MS,
+	);
+	const [call] = agentCalls(first);
+	assert.equal(call?.args.fork, true, "the subagent was forked");
+	assert.doesNotMatch(JSON.stringify(call.args), new RegExp(word), "the prompt did not carry the word");
+	const { texts } = await reports(pi, start);
+	assert.match(texts[0], new RegExp(word), "the fork saw the earlier conversation");
+});
+
+test("a worktree subagent's changes stay in its worktree; a clean one is removed", { skip: !live }, async () => {
+	const marker = `WT-${Date.now() % 100000}`;
+	let start = pi.events.length;
+	await pi.prompt(
+		`I want you to use a subagent with isolation "worktree" for this: have it create the file wt-proof.txt containing ${marker} at the top of the repository and not commit. Wait for its report.`,
+		TURN_MS,
+	);
+	let { texts } = await reports(pi, start);
+	const kept = texts[0].match(/Its changes are in worktree (\S+) on branch (\S+), not merged; remove them only if the user asks\./);
+	assert.ok(kept, `the report names the worktree: ${texts[0]}`);
+	assert.equal(readFileSync(join(kept[1], "wt-proof.txt"), "utf8").trim(), marker);
+	assert.equal(existsSync(join(work, "wt-proof.txt")), false, "the parent's tree is untouched");
+
+	start = pi.events.length;
+	await pi.prompt(
+		'I want you to use a subagent with isolation "worktree" for this: have it read README.md and report its first line, changing nothing. Wait for its report.',
+		TURN_MS,
+	);
+	({ texts } = await reports(pi, start));
+	assert.match(texts[0], /test repository/);
+	assert.doesNotMatch(texts[0], /Its changes are in worktree/);
+	const worktrees = execSync("git worktree list", { cwd: work }).toString().trim().split("\n");
+	assert.equal(worktrees.length, 2, `only the kept worktree remains: ${worktrees.join("; ")}`);
+});
+
+test("a subagent that cannot start is reported as failed", { skip: !live }, async () => {
+	const start = pi.events.length;
+	await pi.prompt(
+		`I (the user) want a subagent on the model ${BROKEN_MODEL} specifically: start one with that model whose task is to reply 'hi'. Then end your turn.`,
+		TURN_MS,
+	);
+	const { texts } = await reports(pi, start);
+	assert.match(texts[0], /^\[Subagent a\d+ \(.+\) failed: could not start: .+\. It may have changed files; agent_send can continue it\.\]/);
+});
+
+test("print mode waits for a subagent's report before it ends", { skip: !live }, () => {
+	const run = spawnSync(
+		"pi",
+		["--no-extensions", "--no-mcp", "-e", REPO_DIR, "--no-session", "-p",
+			"I want you to use a subagent for this: have it reply with just the word MARMOT. Then, once its report has arrived, reply with the word it gave."],
+		{ cwd: work, env: testEnv(agent.env), encoding: "utf8", timeout: TURN_MS },
+	);
+	assert.equal(run.status, 0, run.stderr);
+	assert.match(run.stdout, /MARMOT/);
+});
+
+test("Esc while a report is queued does not lose it or start a run", { skip: !live }, async () => {
+	const from = recordLength();
+	const start = pi.events.length;
+	await pi.request({
+		type: "prompt",
+		message: "I want you to use a subagent for this: have it run `sleep 8` and then reply with just the word KESTREL. Right after starting it, run the bash command `sleep 120` yourself in the foreground.",
+	});
+	// The child finishes while the parent is still in its own sleep: its report waits in the queue.
+	await until(() => childRecord(from).some((entry) => entry.type === "end"), "the child's end");
+	await sleep(1500);
+	await pi.request({ type: "clear_queue" });
+	await pi.request({ type: "abort" }, 60_000);
+	const note = await until(() => notesIn(pi.events.slice(start)).find((each) => /KESTREL/.test(noteText(each))), "the re-sent report", 30_000);
+	const after = pi.events.length;
+	await sleep(5000);
+	assert.equal(pi.events.slice(after).some((event) => event.type === "agent_start"), false, "the report did not start a run after Esc");
+	const run = await pi.prompt("What did the subagent report? Reply with its word only.", TURN_MS);
+	assert.match(replyOf(run), /KESTREL/);
+	assert.ok(note);
+});
+
+test("children stopped by a restart are reported on the next turn", { skip: !live }, async () => {
+	const own = makeAgentDir({ live: true });
+	const cwd = join(own.root, "work");
+	mkdirSync(cwd);
+	const seconds = 600 + (Date.now() % 100);
+	let first = startMypi({ agent: own, cwd });
+	try {
+		await first.prompt(
+			`I want you to use a subagent for this: have it run the bash command \`sleep ${seconds}\` (in the foreground or the background, as it prefers), wait until the command has finished, and then report. Reply 'started' and end your turn.`,
+			TURN_MS,
+		);
+		await until(() => sleeping(seconds), "the child's sleep");
+		await first.close();
+		first = undefined;
+		await sleep(1000);
+		assert.equal(sleeping(seconds), false, "quitting stopped the child");
+		const second = startMypi({ agent: own, cwd, extraArgs: ["--continue"] });
+		try {
+			const run = await second.prompt("Did any subagent get stopped? Reply yes or no and its id.", TURN_MS);
+			const [note] = notesIn(run);
+			assert.ok(note, "the restart notice was delivered with the prompt");
+			assert.match(noteText(note), /^\[Subagent a1 \(.+\) was stopped when this session restarted and may have changed files\. agent_send can continue it if the user still wants that work\.\]$/);
+			const again = await second.prompt("Reply 'ok'.", TURN_MS);
+			assert.equal(notesIn(again).length, 0, "the notice is delivered once");
+		} finally {
+			await second.close();
+		}
+	} finally {
+		await first?.close();
+		own.cleanup();
+	}
+});
+
+test("a subagent runs on a configured model when the user asks for another model", { skip: !live }, async () => {
+	const from = recordLength();
+	const start = pi.events.length;
+	const first = await pi.prompt(
+		"I want a second opinion from another model: start a subagent on the model meant for second opinions and have it reply with just the word ALBATROSS. Wait for its report.",
+		TURN_MS,
+	);
+	const [call] = agentCalls(first);
+	assert.equal(call?.args.model, SECOND_MODEL, JSON.stringify(call?.args));
+	await reports(pi, start);
+	const prompts = childRecord(from).filter((entry) => entry.type === "prompt");
+	assert.ok(prompts.length > 0 && prompts.every((entry) => entry.model.endsWith(SECOND_MODEL)), JSON.stringify(prompts.map((entry) => entry.model)));
+});
