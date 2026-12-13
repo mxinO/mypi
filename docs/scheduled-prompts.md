@@ -1,6 +1,6 @@
 # Scheduled prompts
 
-Status: design, for review.
+Status: built (see DESIGN.md, "Scheduled prompts are mypi's own").
 
 The user, or the model at the user's request, schedules a prompt for this session: once at a time
 ("at 15:00, check the deploy") or on a recurring schedule ("every 30 minutes, check the model
@@ -151,7 +151,8 @@ prompt or the tool list. A delivery is an appended message.
   registered by `tasks.ts` (which owns `task_list`, `task_stop` and `/tasks`).
 - Tests: cron unit tests (fields, names, DOM/DOW "or" rule, DST in a fixed zone); restore, skip
   and expiry with a fake clock; Pi-driven tests with the scripted model over RPC, with schedules
-  enabled there by a test-only environment variable (as `MYPI_TEST_MOVE_SECONDS` shortens the move):
+  enabled there by a test-only environment variable, `MYPI_TEST_SCHEDULE_CLOCK`, naming a file that
+  holds a clock offset the test moves:
   the model path with the confirmation answered both ways, the user path through `/schedule`, a
   due prompt starting a turn whose request carries the framed prompt, `task_stop` removing one,
   nothing firing during a run but a follow-up; the contract test's tool set is unchanged without

@@ -2,7 +2,7 @@
 
 **Pi, as a full coding harness.** [Pi](https://pi.dev) is a fine minimal agent: four tools
 (`read`, `bash`, `edit`, `write`) and an extension API. What it lacks is what Claude Code and Codex
-give their models: web search, subagents, background and interactive commands, goals and a todo
+give their models: web search, subagents, background and interactive commands, goals, scheduled prompts and a todo
 list. mypi adds
 them, as one Pi package.
 
@@ -44,6 +44,7 @@ Design and rules: [DESIGN.md](DESIGN.md).
 | Web search and fetch, like Claude Code's `WebSearch` and `WebFetch`; search goes through your own OpenAI Responses endpoint | `web_search`, `web_fetch` |
 | Subagents, like Claude Code's and Codex's: same harness, background, fork, worktree | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
 | Goals, like Codex's and Claude Code's `/goal`: work across turns until done | `/goal`; `goal_update` |
+| Scheduled prompts, like Claude Code's cron tools: once or recurring, in the TUI; you confirm each one the model makes | `/schedule`; `schedule_create`; listed and deleted with `task_list`, `task_stop`, `/tasks` |
 | Todo list, whole-list like Codex and Claude Code | `todo_write` |
 | Background shell commands, like Claude Code's: notified when they end | `bash` gains `run_in_background` |
 | Interactive commands, like Codex's: prompts, logins, REPLs in a terminal (Linux); you type secrets with `/tasks send` | `bash` gains `tty`; `task_send` |
