@@ -19,11 +19,23 @@ export function dateText(now = new Date(), timeZone = Intl.DateTimeFormat().reso
 	return `Today is ${weekday}, ${day} (time zone ${timeZone}).`;
 }
 
+/** The custom message type of the note that the day changed. */
+export const DATE_KIND = "mypi-date";
+
 export default function (pi: ExtensionAPI) {
-	// A section, not a rule: Pi sends a changed section as a small patch, so a new day costs one
-	// system message rather than a cache miss of the whole prompt.
+	// The date a session's prompt shows is the one of its first run, and stays: Pi rebuilds the
+	// leading prompt when a section changes (for models that take no system message mid-conversation,
+	// the default), which misses the prompt cache for the whole conversation. A new day is told in a
+	// hidden message after the conversation instead, as Claude Code and Codex do.
+	let shown: string | undefined;
+	let told: string | undefined;
 	pi.on("before_agent_start", (event) => {
-		event.systemPromptOptions.sections.date = dateText();
+		const today = dateText();
+		shown ??= today;
+		event.systemPromptOptions.sections.date = shown;
+		if (today === shown || today === told) return;
+		told = today;
+		return { message: { customType: DATE_KIND, content: today, display: false } };
 	});
 
 	// An abort in the TUI is the user's (Esc, or a command such as /compact or /new during a run).

@@ -1,7 +1,7 @@
 // extensions/context.ts: the date section, and the note an Esc leaves for the next request.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import context, { dateText, INTERRUPTED, INTERRUPTED_KIND } from "../extensions/context.ts";
+import context, { DATE_KIND, dateText, INTERRUPTED, INTERRUPTED_KIND } from "../extensions/context.ts";
 
 /** Loads the extension into a stub Pi and returns its handlers and the messages it sent. */
 function load() {
@@ -18,11 +18,21 @@ test("the date is the local day, its weekday and the time zone", () => {
 	assert.equal(dateText(at, "America/Los_Angeles"), "Today is Sunday, 2026-12-13 (time zone America/Los_Angeles).");
 });
 
-test("each run sets the date section", () => {
+test("the prompt keeps the first run's date; a new day is told once, after the conversation", (t) => {
+	t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-13T23:59:00Z") });
 	const { handlers } = load();
-	const event = { systemPromptOptions: { sections: {} } };
-	handlers.before_agent_start(event);
-	assert.equal(event.systemPromptOptions.sections.date, dateText());
+	const run = () => {
+		const event = { systemPromptOptions: { sections: {} } };
+		const result = handlers.before_agent_start(event);
+		return { date: event.systemPromptOptions.sections.date, result };
+	};
+	const first = dateText();
+	assert.deepEqual(run(), { date: first, result: undefined });
+	t.mock.timers.setTime(new Date("2026-12-14T00:01:00Z").getTime());
+	const next = dateText();
+	assert.notEqual(next, first);
+	assert.deepEqual(run(), { date: first, result: { message: { customType: DATE_KIND, content: next, display: false } } }, "the section, and so the cached prefix, is unchanged");
+	assert.deepEqual(run(), { date: first, result: undefined }, "told once");
 });
 
 test("Esc in the TUI leaves a hidden note for the next request, and starts no run", () => {

@@ -185,7 +185,9 @@ Four small gaps, each closed as the references close it:
 
 - **Today's date** (`extensions/context.ts`, ~15 tokens): Pi's prompt has none, so "the current
   year" in `web_search`'s description had nothing to refer to. It is a system-prompt section
-  (`<date>`), which Pi re-sends as a small patch when the day changes rather than a new prompt.
+  (`<date>`) holding the day of the session's first run, and it does not change: a new day is told
+  in a hidden message at the end of the conversation, as Claude Code and Codex do (see "Prompt
+  cache").
 - **An interrupt note** (`extensions/context.ts`): Pi drops a reply cut off by Esc from the model's
   context and says nothing, so the model cannot tell an interrupt from a finished turn. After Esc in
   the TUI, a hidden message (~60 tokens), modelled on Codex's `<turn_aborted>`, waits for the next
@@ -330,6 +332,31 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
   (source, cut notice) come before the page, so a page cannot forge them.
 - **Replaced package:** a standalone `pi-web-access` package entry is superseded, since its tools
   would clash with ours.
+
+### Prompt cache
+
+Providers cache a request's prefix, so a request that only appends to the last one reads the
+conversation from the cache. Pi keeps its transcript append-only: a later prompt or tool change is
+a new system message, and an aborted reply is always left out. But for models that take no system
+message mid-conversation (Pi's default, `compat.supportsMidConvoSystemMessages`; only some catalog
+models such as DeepSeek's set it, and Google's APIs never use it), the request is rebuilt with
+the current prompt and tools at its head, so any change to them misses the cache for the whole
+conversation. mypi therefore keeps the prompt and tool list fixed during a session:
+
+- Rules, tool descriptions and the subagent note are constant; the `bash` override and the
+  subagent-model enum are registered at session start, before the first request.
+- The date section keeps the first run's day (above); the interrupt note and a new day are
+  appended messages.
+- The file guard and the shell snapshot change no request.
+
+Two known exceptions:
+- `goal_update` is active only while a goal runs, so starting and ending a goal each change the
+  tool list.
+- When a re-sent task notification meets its original in one request, the `context` handler drops
+  the earlier copy so the request still ends with the message that started the run. That is rare:
+  it needs Esc or `clear_queue` while the original was queued.
+
+Compaction rewrites the conversation by design.
 
 ## What is in v1
 
