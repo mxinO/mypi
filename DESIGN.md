@@ -319,7 +319,7 @@ Pi clones the tag to `~/.pi/agent/git/github.com/mxinO/mypi`, runs `npm install 
 itself: its settings (`subagents`, `mypi.web`) are the user's to set, and keys are `!command`
 sources that read Pi's own `auth.json` at request time.
 
-Releases are tags on green commits: CI runs the offline tests and the type check on every push.
+Releases are tags on commits where `npm test` and `npm run check` pass locally.
 A tag is pinned, so `pi update` leaves it alone; moving to a new release is `pi install` of the new
 tag, which checks it out in place, cleans the tree (`git clean -fdx`) and reinstalls dependencies.
 
