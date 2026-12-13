@@ -60,6 +60,14 @@ export function outputDir(ctx: ExtensionContext): string {
 	return dir;
 }
 
+type Snapshot = { load?: string };
+/**
+ * The line that loads the user's shell functions, by shell, once captured. Taken once per process
+ * (Pi re-creates extensions on /new, /resume and /fork), in the background: commands that run before
+ * it is ready run without it.
+ */
+const snapshots = new Map<string, Snapshot>();
+
 /** How Pi's shell operations ended a command that did not return an exit code. */
 function exitOf(error: unknown): Exit {
 	const message = error instanceof Error ? error.message : String(error);
@@ -75,22 +83,23 @@ const text = (line: string) => ({ content: [{ type: "text" as const, text: line 
  * are readable only then), and not in subagents.
  */
 export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string) {
-	// The line that loads the user's shell functions, once captured. Taken once per process, in the
-	// background: commands that run before it is ready run without it.
-	let functions: string | undefined;
-	let snapshot: Promise<void> | undefined;
 	return (ctx: ExtensionContext) => {
 		const settings = pi.getSettings() as { shellPath?: string; shellCommandPrefix?: string };
 		const shellPath = settings.shellPath ? cliPath(settings.shellPath) : undefined;
 		const local = createLocalBashOperations({ shellPath });
 		const base = createBashToolDefinition(process.cwd(), { shellPath, commandPrefix: settings.shellCommandPrefix });
+		const shell = getShellConfig(shellPath).shell;
 		// A failed capture (or an unusable output directory) leaves commands as Pi runs them.
-		snapshot ??= Promise.resolve()
-			.then(() => snapshotFunctions(getShellConfig(shellPath).shell, join(outputDir(ctx), "functions.sh")))
-			.then(
-				(load) => void (functions = load),
-				() => undefined,
-			);
+		if (!snapshots.has(shell)) {
+			const snapshot: Snapshot = {};
+			snapshots.set(shell, snapshot);
+			void Promise.resolve()
+				.then(() => snapshotFunctions(shell, join(outputDir(ctx), "functions.sh")))
+				.then(
+					(load) => void (snapshot.load = load),
+					() => undefined,
+				);
+		}
 
 		pi.registerTool({
 			...base,
@@ -209,7 +218,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					});
 				};
 
-				const commandPrefix = withFunctions(functions, settings.shellCommandPrefix);
+				const commandPrefix = withFunctions(snapshots.get(shell)?.load, settings.shellCommandPrefix);
 				const definition = createBashToolDefinition(ctx.cwd, { shellPath, commandPrefix, operations });
 				const startedText = async ({ id, file }: { id: string; file: string }) => {
 					if (!tty) return text(`Started background command ${id}; its output is written to ${file}, and a message reports when it ends.`);
