@@ -6,7 +6,7 @@
 // See DESIGN.md "Configuration ownership" for the rules.
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import lockfile from "proper-lockfile";
 import { applyLeaves, isLocalSource, packageSource, restoreLeaves, substitute } from "./lib/config.mjs";
@@ -20,11 +20,20 @@ export function agentDirFor(env) {
 	return env.PI_CODING_AGENT_DIR ? resolve(env.PI_CODING_AGENT_DIR) : join(homedir(), ".pi", "agent");
 }
 
-function managedFiles(env, agentDir) {
-	return [
-		{ name: "settings", path: join(agentDir, "settings.json"), template: "settings.json", locked: true },
-		{ name: "mcp", path: join(agentDir, "mcp.json"), template: "mcp.json" },
-	];
+/**
+ * The files mypi manages: one per template in `config/` (`settings.json` always, under Pi's lock),
+ * plus any an earlier install recorded whose template is gone, so their values are given back.
+ */
+function managedFiles(agentDir, repoDir, state) {
+	const templates = readdirSync(join(repoDir, "config")).filter((file) => file.endsWith(".json")).sort();
+	const files = templates.map((template) => {
+		const name = basename(template, ".json");
+		return { name, path: state.paths[name] ?? join(agentDir, template), template, locked: template === "settings.json" };
+	});
+	for (const [name, path] of Object.entries(state.paths)) {
+		if (!files.some((file) => file.name === name)) files.push({ name, path, template: undefined, locked: false });
+	}
+	return files;
 }
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -189,7 +198,7 @@ export function applyConfig({ mypiPath, env = process.env, dryRun = false, unins
 	state.created ??= {};
 	state.paths ??= {};
 	const stamp = now.toISOString().replace(/[:.]/g, "-");
-	const files = managedFiles(env, agentDir).map((file) => ({ ...file, path: state.paths[file.name] ?? file.path }));
+	const files = managedFiles(agentDir, repoDir, state);
 	const settings = files.find((file) => file.locked);
 	const release = dryRun ? undefined : lockSettings(settings.path);
 	try {
@@ -199,16 +208,23 @@ export function applyConfig({ mypiPath, env = process.env, dryRun = false, unins
 			const document = parseJson(text, file.path);
 			const prior = (state.leaves[file.name] ??= {});
 			let changes;
-			if (uninstall) {
+			// A file no longer templated is retired: its values are given back, as on uninstall.
+			const retired = !uninstall && !file.template;
+			if (uninstall || retired) {
 				changes = restoreLeaves(document, prior);
-				if (file === settings) changes.push(...restorePackages(document, state));
+				if (uninstall && file === settings) changes.push(...restorePackages(document, state));
 			} else {
 				const template = substitute(JSON.parse(readFileSync(join(repoDir, "config", file.template), "utf8")), { MYPI: mypiPath });
 				changes = applyLeaves(document, template, prior);
 				if (file === settings) changes.push(...applyPackages(document, state, mypiPath, agentDir, bundledPackageNames(repoDir)));
 				state.paths[file.name] = file.path;
 			}
-			const remove = uninstall && state.created[file.name] && Object.keys(document).length === 0;
+			const remove = (uninstall || retired) && state.created[file.name] && Object.keys(document).length === 0;
+			if (retired) {
+				delete state.paths[file.name];
+				delete state.leaves[file.name];
+				delete state.created[file.name];
+			}
 			const next = formatJson(document, text);
 			if (changes.length === 0 || (!remove && next === text)) continue;
 			if (!uninstall && text === undefined) state.created[file.name] = true;

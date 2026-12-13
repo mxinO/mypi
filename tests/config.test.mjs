@@ -52,7 +52,7 @@ describe("leaf helpers", () => {
 });
 
 describe("applyConfig on an agent dir", () => {
-	let root, agentDir, env, mypi;
+	let root, agentDir, env, mypi, fixture;
 
 	beforeEach(() => {
 		root = mkdtempSync(join(tmpdir(), "mypi-config-"));
@@ -60,9 +60,16 @@ describe("applyConfig on an agent dir", () => {
 		mkdirSync(agentDir);
 		env = { PI_CODING_AGENT_DIR: agentDir, XDG_CONFIG_HOME: join(root, "xdg") };
 		mypi = join(root, "mypi-current");
-		// A standalone pi-google-workspace checkout that mypi supersedes.
+		// A mypi checkout whose templates exercise every rule: the real one manages only its package
+		// entry in settings.json.
+		fixture = join(root, "fixture");
+		mkdirSync(join(fixture, "config"), { recursive: true });
+		writeFileSync(join(fixture, "package.json"), JSON.stringify({ name: "mypi", pi: { extensions: ["./extensions/x.ts"] } }));
+		writeFileSync(join(fixture, "config", "settings.json"), "{}");
+		writeFileSync(join(fixture, "config", "mcp.json"), JSON.stringify({ mcpServers: { demo: { command: "node", args: ["${MYPI}/server.mjs"], description: "Demo.", exposure: { $default: "deferred" } } } }));
+		// A standalone checkout of a package mypi replaced, which it supersedes.
 		mkdirSync(join(root, "gws"));
-		writeFileSync(join(root, "gws", "package.json"), JSON.stringify({ name: "pi-google-workspace-local" }));
+		writeFileSync(join(root, "gws", "package.json"), JSON.stringify({ name: "pi-web-access" }));
 		mkdirSync(join(root, "other"));
 		writeFileSync(join(root, "other", "package.json"), JSON.stringify({ name: "something-else" }));
 	});
@@ -73,7 +80,7 @@ describe("applyConfig on an agent dir", () => {
 		const real = join(root, "dotfiles-settings.json");
 		writeFileSync(real, JSON.stringify({ defaultModel: "m", packages: ["../gws", "../other"] }, null, 2));
 		symlinkSync(real, join(agentDir, "settings.json"));
-		const mcp = { mcpServers: { google: { command: "node", args: ["/old/server.mjs"], exposure: "direct" }, other: { command: "x" } } };
+		const mcp = { mcpServers: { demo: { command: "node", args: ["/old/server.mjs"], exposure: "direct" }, other: { command: "x" } } };
 		writeFileSync(join(agentDir, "mcp.json"), JSON.stringify(mcp, null, 2), { mode: 0o600 });
 		return { real, mcp };
 	}
@@ -82,7 +89,7 @@ describe("applyConfig on an agent dir", () => {
 
 	test("applies managed leaves and keeps everything else", () => {
 		const { real } = seedUserFiles();
-		applyConfig({ mypiPath: mypi, env });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
 
 		const settings = readJson(join(agentDir, "settings.json"));
 		assert.equal(settings.defaultModel, "m");
@@ -91,8 +98,8 @@ describe("applyConfig on an agent dir", () => {
 		assert.equal(readJson(real).defaultModel, "m", "written through to the real file");
 
 		const mcp = readJson(join(agentDir, "mcp.json"));
-		assert.deepEqual(mcp.mcpServers.google.args, [`${mypi}/node_modules/pi-google-workspace/server.mjs`]);
-		assert.equal(mcp.mcpServers.google.exposure, "direct", "an existing exposure is the user's");
+		assert.deepEqual(mcp.mcpServers.demo.args, [`${mypi}/server.mjs`]);
+		assert.equal(mcp.mcpServers.demo.exposure, "direct", "an existing exposure is the user's");
 		assert.deepEqual(mcp.mcpServers.other, { command: "x" });
 		assert.equal(statSync(join(agentDir, "mcp.json")).mode & 0o777, 0o600, "mode kept");
 
@@ -104,39 +111,64 @@ describe("applyConfig on an agent dir", () => {
 
 	test("a second run changes nothing", () => {
 		seedUserFiles();
-		applyConfig({ mypiPath: mypi, env });
-		assert.deepEqual(applyConfig({ mypiPath: mypi, env }), []);
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
+		assert.deepEqual(applyConfig({ mypiPath: mypi, repoDir: fixture, env }), []);
 	});
 
 	test("uninstall restores the user's files", () => {
 		const { mcp } = seedUserFiles();
 		const before = readJson(join(agentDir, "settings.json"));
-		applyConfig({ mypiPath: mypi, env });
-		applyConfig({ mypiPath: mypi, env, uninstall: true });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env, uninstall: true });
 
 		assert.deepEqual(readJson(join(agentDir, "settings.json")), before);
 		assert.deepEqual(readJson(join(agentDir, "mcp.json")), mcp);
 		assert.throws(() => statSync(join(agentDir, ".mypi", "state.json")));
 	});
 
-	test("standalone installs of bundled plugins are superseded, others kept", () => {
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-web-access@0.40.0", { source: "npm:pi-google-workspace" }, "npm:pi-unrelated", "git:github.com/x/y"] }));
+	test("a standalone install of a package mypi replaced is superseded; other packages, the Google one included, are kept", () => {
+		const packages = ["npm:pi-web-access@0.40.0", { source: "npm:pi-google-workspace" }, "npm:pi-unrelated", "git:github.com/x/y"];
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages }));
+		// The real checkout: mypi bundles no outside package, so only what it replaced is superseded.
 		applyConfig({ mypiPath: mypi, env });
-		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-unrelated", "git:github.com/x/y", mypi]);
+		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, [{ source: "npm:pi-google-workspace" }, "npm:pi-unrelated", "git:github.com/x/y", mypi]);
+		assert.deepEqual(readdirSync(agentDir).filter((name) => name.endsWith(".json")), ["settings.json"], "the real checkout manages settings.json only");
 		applyConfig({ mypiPath: mypi, env, uninstall: true });
-		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-web-access@0.40.0", { source: "npm:pi-google-workspace" }, "npm:pi-unrelated", "git:github.com/x/y"]);
+		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, packages);
+	});
+
+	test("a file whose template a later release dropped is given back on the next install", () => {
+		const { mcp } = seedUserFiles();
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
+		assert.notDeepEqual(readJson(join(agentDir, "mcp.json")), mcp);
+		rmSync(join(fixture, "config", "mcp.json"));
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
+		assert.deepEqual(readJson(join(agentDir, "mcp.json")), mcp, "the user's values are back");
+		const state = readJson(join(agentDir, ".mypi", "state.json"));
+		assert.equal(state.paths.mcp, undefined);
+		assert.equal(state.leaves.mcp, undefined);
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env, uninstall: true });
+		assert.deepEqual(readJson(join(agentDir, "mcp.json")), mcp);
+	});
+
+	test("a retired file mypi created is removed", () => {
+		writeFileSync(join(agentDir, "settings.json"), "{}");
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
+		rmSync(join(fixture, "config", "mcp.json"));
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
+		assert.throws(() => statSync(join(agentDir, "mcp.json")));
 	});
 
 	test("a new mypi path replaces the old entry", () => {
 		seedUserFiles();
-		applyConfig({ mypiPath: mypi, env });
-		applyConfig({ mypiPath: join(root, "elsewhere"), env });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
+		applyConfig({ mypiPath: join(root, "elsewhere"), repoDir: fixture, env });
 		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["../other", join(root, "elsewhere")]);
 	});
 
 	test("dry run writes nothing", () => {
 		seedUserFiles();
-		const report = applyConfig({ mypiPath: mypi, env, dryRun: true });
+		const report = applyConfig({ mypiPath: mypi, repoDir: fixture, env, dryRun: true });
 		assert.ok(report.length > 0);
 		assert.throws(() => statSync(join(agentDir, ".mypi")));
 	});
@@ -145,7 +177,7 @@ describe("applyConfig on an agent dir", () => {
 		const { real } = seedUserFiles();
 		const settingsBefore = readFileSync(real, "utf8");
 		writeFileSync(join(agentDir, "mcp.json"), "{ not json");
-		assert.throws(() => applyConfig({ mypiPath: mypi, env }), /mcp\.json/);
+		assert.throws(() => applyConfig({ mypiPath: mypi, repoDir: fixture, env }), /mcp\.json/);
 		assert.equal(readFileSync(real, "utf8"), settingsBefore);
 		assert.throws(() => statSync(join(agentDir, ".mypi", "state.json")));
 	});
@@ -155,37 +187,37 @@ describe("applyConfig on an agent dir", () => {
 		const settingsBefore = readJson(real);
 		const mcpBefore = readFileSync(join(agentDir, "mcp.json"), "utf8");
 		writeFileSync(join(agentDir, "mcp.json"), "{ not json");
-		assert.throws(() => applyConfig({ mypiPath: mypi, env }));
+		assert.throws(() => applyConfig({ mypiPath: mypi, repoDir: fixture, env }));
 		writeFileSync(join(agentDir, "mcp.json"), mcpBefore, { mode: 0o600 });
-		applyConfig({ mypiPath: mypi, env });
-		applyConfig({ mypiPath: mypi, env, uninstall: true });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env, uninstall: true });
 		assert.deepEqual(readJson(real), settingsBefore);
 		assert.equal(readFileSync(join(agentDir, "mcp.json"), "utf8").trim(), mcpBefore.trim());
 	});
 
 	test("a file mypi creates is private, its paths are recorded, and uninstall removes it", () => {
 		writeFileSync(join(agentDir, "settings.json"), "{}");
-		applyConfig({ mypiPath: mypi, env });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
 		assert.equal(statSync(join(agentDir, "mcp.json")).mode & 0o777, 0o600, "new files are private");
 		assert.equal(readJson(join(agentDir, ".mypi", "state.json")).paths.mcp, join(agentDir, "mcp.json"));
-		applyConfig({ mypiPath: mypi, env, uninstall: true });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env, uninstall: true });
 		assert.throws(() => statSync(join(agentDir, "mcp.json")), "a file mypi created is removed");
 	});
 
 	test("a value the user changes after install survives uninstall", () => {
 		seedUserFiles();
-		applyConfig({ mypiPath: mypi, env });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
 		const path = join(agentDir, "mcp.json");
 		const mcp = readJson(path);
-		mcp.mcpServers.google.description = "mine";
+		mcp.mcpServers.demo.description = "mine";
 		writeFileSync(path, JSON.stringify(mcp));
-		applyConfig({ mypiPath: mypi, env, uninstall: true });
-		assert.equal(readJson(path).mcpServers.google.description, "mine");
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env, uninstall: true });
+		assert.equal(readJson(path).mcpServers.demo.description, "mine");
 	});
 
 	test("only packages the manifest loads are superseded", () => {
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ packages: ["npm:pi-intercom"] }));
-		applyConfig({ mypiPath: mypi, env });
+		applyConfig({ mypiPath: mypi, repoDir: fixture, env });
 		assert.deepEqual(readJson(join(agentDir, "settings.json")).packages, ["npm:pi-intercom", mypi]);
 	});
 
@@ -193,7 +225,7 @@ describe("applyConfig on an agent dir", () => {
 		seedUserFiles();
 		const release = lockfile.lockSync(join(agentDir, "settings.json"), { realpath: false });
 		try {
-			assert.throws(() => applyConfig({ mypiPath: mypi, env }), (error) => error.code === "ELOCKED");
+			assert.throws(() => applyConfig({ mypiPath: mypi, repoDir: fixture, env }), (error) => error.code === "ELOCKED");
 		} finally {
 			release();
 		}

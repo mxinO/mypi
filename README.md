@@ -1,9 +1,10 @@
 # mypi
 
-A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
-configuration, resource selection and (only when unavoidable) small patches. Each plugin is held
-to the context Claude Code and Codex spend on the same job: a session's first request is ~3.6k
-tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
+A full-featured [Pi](https://pi.dev) harness: the tools Claude Code and Codex give their models,
+as Pi extensions of its own. Each is held to the context those harnesses spend on the same job: a
+session's first request is ~3.6k tokens, against ~1.3k for Pi alone. It bundles no outside plugin;
+install others (Google Workspace, for example) as separate Pi packages. Design and rules:
+[DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
 |---|---|---|
@@ -12,7 +13,6 @@ tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 | Goals (like Codex's and Claude Code's `/goal`: work across turns until done; waits for background tasks) | mypi (`extensions/goal.ts`) | `/goal`; `update_goal` only while a goal runs |
 | Todo list (whole-list, like Codex and Claude Code) | mypi (`extensions/todo.ts`) | `todo_write` |
 | Background shell commands (like Claude Code's: `run_in_background`, notified when they end) | mypi (`extensions/shell.ts`) | `bash` gains `run_in_background`; `task_stop`, `task_list`, `/tasks` shared with subagents |
-| Google Docs, Sheets, Slides | `pi-google-workspace` | MCP server `google` (deferred) |
 | Guard against forced `rm` (like Codex), plus one rule on irreversible actions | mypi (`extensions/command-guard.ts`) | none (checks `bash` commands, foreground or background) |
 
 ## Install or update
@@ -21,8 +21,8 @@ tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 git clone git@github.com:mxinO/mypi.git && mypi/install.sh
 ```
 
-Needs Node >= 22.19, npm >= 12, `pi` on `PATH`, SSH access to GitHub (for `pi-google-workspace`),
-and, for web search and `web_fetch`'s answers, a Responses endpoint set up under `mypi.web` (below).
+Needs Node >= 22.19, npm >= 12 and `pi` on `PATH`. Web search and `web_fetch`'s answers also need
+a Responses endpoint set up under `mypi.web` (below).
 
 `install.sh` builds a new release under `~/.pi/mypi/releases/`, runs the offline tests in it, then
 points `~/.pi/mypi/current` at it and applies the configuration. Running Pi sessions keep the
@@ -38,9 +38,8 @@ Only the keys in `config/`, never whole files; everything else in those files is
 key had before are recorded in `~/.pi/agent/.mypi/state.json` (for `--uninstall`), and each run
 backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
 
-- `settings.json`: the `mypi` package entry (replacing a standalone `pi-google-workspace` or
-  `pi-web-access` entry; do not install `pi-web-access` alongside mypi, its tools clash).
-- `mcp.json`: the `google` server's command, arguments and description (`exposure` only if unset).
+- `settings.json`: the `mypi` package entry (replacing a standalone `pi-web-access` entry, whose
+  tools would clash; your other packages are left alone).
 
 Managed values are re-applied on every install: change them in `config/` and reinstall.
 
@@ -77,7 +76,7 @@ cannot choose where the key goes). `web_fetch` without a prompt works without it
 with the `web_search` tool, and the key of `authProvider`'s models in Pi is sent to it.
 `answerModel` defaults to `model`; `allowedDomains` / `blockedDomains` limit `web_fetch`.
 
-## Upgrading a plugin
+## Upgrading a dependency
 
 ```sh
 npm run upgrade -- undici@8.13.0   # exact version; re-applies patches and runs the tests
