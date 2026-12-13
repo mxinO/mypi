@@ -15,33 +15,49 @@ after(async () => {
 	for (const cleanup of cleanups.reverse()) await cleanup();
 });
 
-/** Starts mypi with a movable schedule clock; `jump(cron)` moves it to just past the cron's next run. */
+/**
+ * Starts mypi with a movable schedule clock; `jump(cron)` moves it to just past the cron's next run,
+ * `shift(ms)` sets the offset, and `reopen({ clock })` restarts Pi on the same session (`-c`).
+ */
 function start(model, answer) {
 	const agent = makeAgentDir();
 	model.install(agent);
 	const clockFile = join(agent.root, "clock");
 	writeFileSync(clockFile, "0");
-	const pi = startMypi({ agent, answer, env: { TZ: "UTC", MYPI_TEST_SCHEDULE_CLOCK: clockFile } });
-	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+	const launch = ({ clock = true, args = [] } = {}) => {
+		const pi = startMypi({ agent, answer, extraArgs: args, env: { TZ: "UTC", ...(clock ? { MYPI_TEST_SCHEDULE_CLOCK: clockFile } : {}) } });
+		cleanups.push(() => pi.close());
+		return pi;
+	};
+	cleanups.push(model.close, () => agent.cleanup());
 	const offset = () => Number(readFileSync(clockFile, "utf8"));
+	const shift = (ms) => writeFileSync(clockFile, String(ms));
 	const jump = (cron) => {
 		const now = Date.now() + offset();
 		const next = nextRun(parseCron(cron), new Date(now)).getTime();
-		writeFileSync(clockFile, String(next + 1_000 - Date.now()));
+		shift(next + 1_000 - Date.now());
 		return next;
 	};
-	const records = () => {
+	const entries = (type = "mypi-schedule") => {
 		const sessions = join(agent.root, "sessions");
-		const latest = new Map();
+		const found = [];
 		for (const name of readdirSync(sessions, { recursive: true }).filter((each) => String(each).endsWith(".jsonl"))) {
 			for (const line of readFileSync(join(sessions, String(name)), "utf8").trim().split("\n")) {
 				const entry = JSON.parse(line);
-				if (entry.type === "custom" && entry.customType === "mypi-schedule") latest.set(entry.data.id, entry.data);
+				if (entry.type === "custom" && entry.customType === type) found.push(entry.data);
 			}
 		}
-		return latest;
+		return found;
 	};
-	return { agent, pi, jump, records };
+	const records = () => new Map(entries().map((record) => [record.id, record]));
+	const handle = { agent, pi: launch(), jump, shift, offset, entries, records };
+	handle.reopen = async (options) => {
+		await handle.pi.close();
+		handle.pi = launch({ ...options, args: ["-c"] });
+		await handle.pi.request({ type: "get_state" }, 60_000);
+		return handle.pi;
+	};
+	return handle;
 }
 
 /** Resolves with the events of the next run that starts by itself. */
@@ -150,16 +166,89 @@ test("/schedule makes a recurring schedule; one due during a run is a follow-up;
 	assert.equal(records().get("s1")?.removed, true);
 });
 
-test("without the TUI, saved schedules stay dormant and no schedule tool is declared", async () => {
-	const model = await fakeModel([() => ({ text: "hi" })]);
-	const agent = makeAgentDir();
-	model.install(agent);
-	const pi = startMypi({ agent });
-	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+test("a follow-up an abort leaves queued is not acted on: it is replaced by a cancelled line", async () => {
+	const once = "0 0 1 1 *";
+	let h;
+	const model = await fakeModel([
+		() => {
+			h.jump(once);
+			return { tool: "bash", args: { command: "sleep 10" } };
+		},
+		() => ({ text: "hello" }),
+		() => ({ text: "ok" }),
+	]);
+	h = start(model);
+	const { pi } = h;
 	await pi.request({ type: "get_state" }, 60_000);
+	await pi.request({ type: "prompt", message: `/schedule once ${once} Check the deploy.` });
+	const begin = pi.events.length;
+	await pi.request({ type: "prompt", message: "sleep" });
+	const index = () => pi.events.findIndex((event, at) => at >= begin && event.type === "tool_execution_start");
+	while (index() < 0) await new Promise((done) => setTimeout(done, 50));
+	// The timer (every 200 ms here) queues the follow-up during the command.
+	await new Promise((done) => setTimeout(done, 1_000));
+	// RPC's abort, like /compact during a run, does not clear Pi's queue.
+	await pi.request({ type: "abort" });
+	while (!pi.events.slice(begin).some((event) => event.type === "agent_end")) await new Promise((done) => setTimeout(done, 50));
+	const notices = () => pi.events.filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
+	assert.ok(notices().some((text) => text.includes("s1's run was dropped by the interrupt")), notices().join("\n"));
+	assert.equal(h.records().get("s1")?.removed, true);
+
 	await pi.prompt("hi", 60_000);
-	const names = model.requests[0].tools.map((tool) => tool.function?.name ?? tool.name);
+	await new Promise((done) => setTimeout(done, 500));
+	const sentText = model.requests.map((request) => JSON.stringify(request.messages));
+	assert.ok(!sentText.some((text) => text.includes("Check the deploy")), "the cancelled prompt never reaches the model");
+	assert.equal(h.entries("mypi-schedule-cancel").length, 1);
+	// Pi drains the leftover follow-up at the end of the next run.
+	assert.equal(model.requests.length, 3);
+	assert.ok(sentText.at(-1).includes(scheduleTexts.cancelled("s1")), "the drained follow-up is the cancelled line");
+});
+
+test("reopening a session: a passed one-shot is reported and removed, a recurring one skips ahead, nothing runs", async () => {
+	const model = await fakeModel([() => ({ text: "ok" })]);
+	const h = start(model);
+	await h.pi.request({ type: "get_state" }, 60_000);
+	await h.pi.request({ type: "prompt", message: "/schedule once 0 0 1 1 * new year check" });
+	await h.pi.request({ type: "prompt", message: "/schedule 0 * * * * hourly check" });
+	await h.pi.prompt("hi", 60_000);
+	assert.deepEqual([...h.records().keys()], ["s1", "s2"]);
+
+	h.jump("0 0 1 1 *");
+	h.shift(h.offset() + 2 * 3_600_000);
+	const pi = await h.reopen();
+	await new Promise((done) => setTimeout(done, 1_500));
+	const notices = pi.events.filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
+	assert.ok(notices.some((text) => /^Schedule s1 was due at .* while this session was closed; it was removed without running: new year check$/.test(text)), notices.join("\n"));
+	assert.equal(h.records().get("s1")?.removed, true);
+	assert.ok(h.records().get("s2").next > Date.now() + h.offset(), "the recurring schedule moved to a future run");
+	assert.equal(model.requests.length, 1, "no run on resume");
+	assert.ok(!pi.events.some((event) => event.type === "agent_start"));
+});
+
+test("without the TUI, saved schedules stay dormant: listed, never fired or changed, no tool", async () => {
+	const model = await fakeModel([
+		() => ({ text: "hi" }),
+		() => ({ tool: "task_list", args: {} }),
+		() => ({ tool: "task_stop", args: { id: "s1" } }),
+		() => ({ text: "done" }),
+	]);
+	const h = start(model);
+	await h.pi.request({ type: "get_state" }, 60_000);
+	// Made three hours back, so it is long due in real time.
+	h.shift(-3 * 3_600_000);
+	await h.pi.request({ type: "prompt", message: "/schedule * * * * * every minute" });
+	await h.pi.prompt("hi", 60_000);
+	const saved = h.entries().length;
+
+	const pi = await h.reopen({ clock: false });
+	await new Promise((done) => setTimeout(done, 1_500));
+	assert.ok(!pi.events.some((event) => event.type === "agent_start"), "nothing fired");
+	const calls = toolCalls(await pi.prompt("list and stop", 60_000));
+	assert.deepEqual(calls.map((call) => call.name), ["task_list", "task_stop"]);
+	assert.match(lastToolResult(model.requests[2]), /^s1: schedule "\* \* \* \* \*"/);
+	assert.equal(lastToolResult(model.requests[3]), "Schedules are deleted only in the interactive TUI; s1 was kept.");
+	assert.equal(h.entries().length, saved, "no schedule entry written");
+	const names = model.requests[1].tools.map((tool) => tool.function?.name ?? tool.name);
 	assert.ok(!names.includes("schedule_create"));
-	const commands = await pi.request({ type: "get_commands" }).catch(() => undefined);
-	if (commands) assert.ok(!JSON.stringify(commands).includes('"schedule"'));
+	assert.ok(model.requests[0].tools.some((tool) => (tool.function?.name ?? tool.name) === "schedule_create"), "declared where enabled");
 });

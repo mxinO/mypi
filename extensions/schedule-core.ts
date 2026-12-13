@@ -8,7 +8,10 @@ export interface Cron {
 	days: Set<number>;
 	months: Set<number>;
 	weekdays: Set<number>;
-	/** Cron's rule: when both day of month and day of week are restricted, a day matching either runs. */
+	/**
+	 * Vixie cron's rule: when both day fields are restricted (neither starts with "*"), a day matching
+	 * either runs; otherwise a day must match both.
+	 */
 	daysRestricted: boolean;
 	weekdaysRestricted: boolean;
 }
@@ -69,7 +72,7 @@ export function parseCron(text: string): Cron {
 	const [minutes, hours, days, months, weekdays] = parts.map((part, index) => parseField(part, FIELDS[index]));
 	// 7 is Sunday too.
 	if (weekdays.delete(7)) weekdays.add(0);
-	return { minutes, hours, days, months, weekdays, daysRestricted: parts[2] !== "*", weekdaysRestricted: parts[4] !== "*" };
+	return { minutes, hours, days, months, weekdays, daysRestricted: !parts[2].startsWith("*"), weekdaysRestricted: !parts[4].startsWith("*") };
 }
 
 /** How far ahead the next run is looked for: past any leap day that also has to fall on a weekday. */
@@ -187,6 +190,8 @@ export const scheduleTexts = {
 	line: (record: ScheduleRecord) =>
 		`${record.id}: schedule "${record.cron}"${record.recurring ? "" : " (once)"}; next run ${record.next ? localTime(new Date(record.next)) : "none"}; ${record.by === "user" ? "set by the user" : "created by you"}${record.expiresAt ? `; ends ${localTime(new Date(record.expiresAt))}` : ""}; prompt: ${JSON.stringify(record.prompt.length > 80 ? `${record.prompt.slice(0, 80)}…` : record.prompt)}`,
 	removed: (id: string) => `Deleted schedule ${id}.`,
+	/** Replaces a delivery that was cancelled while queued (Pi may still deliver a queued follow-up). */
+	cancelled: (id: string) => `[Scheduled prompt ${id} was cancelled before it ran; take no action for it.]`,
 };
 
 /** User-side notices (the TUI only). */
@@ -197,6 +202,13 @@ export const scheduleNotices = {
 	zone: (from: string, to: string) => `Schedules made in ${from} now follow this session's time zone, ${to}.`,
 };
 
+export interface ScheduleHooks {
+	persist(record: ScheduleRecord): void;
+	now(): number;
+	/** Tells the user something (a schedule that ended while the process was suspended). */
+	notice?(text: string): void;
+}
+
 /** The schedules of a session: creation, restore, what is due, and what a delivery or a drop does. */
 export class Schedules {
 	private records = new Map<string, ScheduleRecord>();
@@ -204,9 +216,9 @@ export class Schedules {
 	/** Ids whose delivery is queued and not yet in the transcript, with the occurrence delivered. */
 	private inFlight = new Map<string, Delivery>();
 
-	private readonly hooks: { persist(record: ScheduleRecord): void; now(): number };
+	private readonly hooks: ScheduleHooks;
 
-	constructor(hooks: { persist(record: ScheduleRecord): void; now(): number }) {
+	constructor(hooks: ScheduleHooks) {
 		this.hooks = hooks;
 	}
 
@@ -279,10 +291,13 @@ export class Schedules {
 		};
 	}
 
-	/** Saves a draft under a new id. */
+	/** Saves a draft under a new id, timed from now (a confirmation may have kept it waiting). */
 	add(draft: ScheduleRecord): ScheduleRecord {
 		if (this.list().length >= MAX_SCHEDULES) throw new Error(scheduleTexts.full);
-		const record = { ...draft, id: `s${++this.counter}` };
+		const now = this.hooks.now();
+		const next = nextRun(parseCron(draft.cron), new Date(now));
+		if (!next) throw new Error(scheduleTexts.never(draft.cron));
+		const record = { ...draft, id: `s${++this.counter}`, createdAt: now, expiresAt: draft.recurring ? now + EXPIRY_MS : undefined, next: next.getTime() };
 		this.save(record);
 		return record;
 	}
@@ -313,6 +328,12 @@ export class Schedules {
 		const due: Delivery[] = [];
 		for (const record of this.records.values()) {
 			if (this.inFlight.has(record.id) || record.next === undefined || record.next > now) continue;
+			// Ended while the process was suspended.
+			if (record.expiresAt !== undefined && record.expiresAt <= now) {
+				this.remove(record.id);
+				this.hooks.notice?.(scheduleNotices.expired(record.id));
+				continue;
+			}
 			const cron = parseCron(record.cron);
 			// The latest occurrence that is due: earlier ones collapse into it.
 			let latest = record.next;

@@ -26,6 +26,8 @@ import {
 
 /** The custom entry type of schedule records. */
 export const SCHEDULE_KIND = "mypi-schedule";
+/** The custom entry type of a delivery cancelled while queued: `{ owner, id, due }`. */
+const CANCEL_KIND = "mypi-schedule-cancel";
 /** The custom message type of a delivered prompt. */
 export const SCHEDULED_PROMPT_KIND = "mypi-scheduled-prompt";
 const TEST_CLOCK = process.env.MYPI_TEST_SCHEDULE_CLOCK;
@@ -62,11 +64,21 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	let running = false;
 	let timer: NodeJS.Timeout | undefined;
 	// Deliveries sent and not yet seen in the transcript: when sent, and whether into a run.
-	const sent = new Map<string, { at: number; intoRun: boolean }>();
-
-	const schedules = new Schedules({ persist: (record) => pi.appendEntry(SCHEDULE_KIND, record), now: clock });
+	const sent = new Map<string, { at: number; due: number; intoRun: boolean }>();
+	// Deliveries cancelled while queued, as "id:due". Only Esc clears Pi's queue: after an abort for
+	// /compact, or a task_stop, a queued follow-up is still delivered later, so the context handler
+	// replaces it with a line saying it was cancelled. Saved, so the request stays the same after a resume.
+	const cancelled = new Set<string>();
+	const cancel = (id: string) => {
+		const each = sent.get(id);
+		if (!each) return;
+		sent.delete(id);
+		cancelled.add(`${id}:${each.due}`);
+		pi.appendEntry(CANCEL_KIND, { owner: schedules.owner, id, due: each.due });
+	};
 
 	const notify = (text: string, level: "info" | "warning" = "info") => ctx?.ui.notify(text, level);
+	const schedules = new Schedules({ persist: (record) => pi.appendEntry(SCHEDULE_KIND, record), now: clock, notice: (text) => notify(text) });
 	const status = () => {
 		if (!ctx || !active) return;
 		const count = schedules.list().length;
@@ -75,7 +87,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	};
 
 	const dropped = (id: string) => {
-		sent.delete(id);
+		cancel(id);
 		const notice = schedules.dropped(id);
 		if (notice) notify(notice, "warning");
 	};
@@ -93,7 +105,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		const due = schedules.takeDue();
 		due.forEach((delivery: Delivery, index) => {
 			const { id } = delivery.record;
-			sent.set(id, { at: Date.now(), intoRun: !idle });
+			sent.set(id, { at: Date.now(), due: delivery.due, intoRun: !idle });
 			pi.sendMessage(
 				{ customType: SCHEDULED_PROMPT_KIND, content: scheduleTexts.delivered(delivery, now), display: true, details: { id, due: delivery.due } },
 				{ deliverAs: "followUp", triggerTurn: !idle || index === due.length - 1 },
@@ -186,11 +198,14 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		}
 		schedules.owner = startCtx.sessionManager.getSessionId();
 		sent.clear();
+		cancelled.clear();
 		// Session-level records, kept only if this session made them: a fork does not adopt them.
 		const saved: ScheduleRecord[] = [];
 		if (!child) {
 			for (const entry of startCtx.sessionManager.getEntries() as any[]) {
-				if (entry.type === "custom" && entry.customType === SCHEDULE_KIND && entry.data?.owner === schedules.owner) saved.push(entry.data);
+				if (entry.type !== "custom" || entry.data?.owner !== schedules.owner) continue;
+				if (entry.customType === SCHEDULE_KIND) saved.push(entry.data);
+				if (entry.customType === CANCEL_KIND) cancelled.add(`${entry.data.id}:${entry.data.due}`);
 			}
 		}
 		for (const notice of schedules.restore(saved, active)) notify(notice, "warning");
@@ -213,7 +228,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		const message = event.message as any;
 		if (message.role !== "custom" || message.customType !== SCHEDULED_PROMPT_KIND) return;
 		const id = message.details?.id;
-		if (!sent.delete(id)) return;
+		if (sent.get(id)?.due !== message.details?.due || !sent.delete(id)) return;
 		const record = schedules.get(id);
 		schedules.delivered(id);
 		if (record?.recurring && !schedules.get(id)) notify(scheduleNotices.expired(id));
@@ -224,22 +239,35 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	pi.on("agent_start", () => {
 		running = true;
 	});
-	// The run is over and its queue empty or cleared (Esc): a follow-up sent into it and not seen was
-	// dropped, and is skipped rather than re-sent. Then anything that fell due meanwhile goes out.
-	pi.on("agent_settled", () => {
+	// The run is over: a follow-up sent into it and not seen was dropped (Esc cleared it, or an abort left
+	// it queued), and is skipped rather than re-sent. Then anything that fell due meanwhile goes out,
+	// unless the user interrupted: the timer sends it later.
+	pi.on("agent_settled", (event) => {
 		running = false;
 		for (const [id, each] of sent) if (each.intoRun) dropped(id);
-		tick();
+		if (event.aborted) arm();
+		else tick();
 	});
-	pi.on("session_compact", () => tick());
+	// Pi is still compacting while session_compact runs; check once it is done.
+	pi.on("session_compact", () => void setTimeout(tick, 0));
 	pi.on("session_compact_failed", () => tick());
+	pi.on("context", (event) => {
+		if (!cancelled.size) return;
+		let changed = false;
+		const messages = event.messages.map((message: any) => {
+			if (message.role !== "custom" || message.customType !== SCHEDULED_PROMPT_KIND || !cancelled.has(`${message.details?.id}:${message.details?.due}`)) return message;
+			changed = true;
+			return { ...message, content: scheduleTexts.cancelled(message.details.id) };
+		});
+		return changed ? { messages } : undefined;
+	});
 
 	return {
 		list: () => schedules.list(),
 		remove(id) {
 			if (!schedules.get(id)) return undefined;
 			if (!active) return `Schedules are deleted only in the interactive TUI; ${id} was kept.`;
-			sent.delete(id);
+			cancel(id);
 			schedules.remove(id);
 			status();
 			arm();

@@ -46,7 +46,8 @@ test("day of month and day of week: either, when both are restricted", () => {
 	assert.equal(next("0 8 15 * fri", "2026-12-12T00:00"), "Tue 2026-12-15 08:00");
 	assert.equal(next("0 8 15 * fri", "2026-12-15T09:00"), "Fri 2026-12-18 08:00");
 	// Only one restricted: it alone decides.
-	assert.equal(next("0 8 * * fri", "2026-12-12T00:00"), "Fri 2026-12-18 08:00");
+	assert.equal(next("0 8 * * fri", "2026-12-12T00:00"), "Fri 2026-12-18 08:00");	// A field starting with "*" counts as unrestricted (Vixie cron): every other day that is a Monday.
+	assert.equal(next("0 9 */2 * mon", "2026-12-12T00:00"), "Mon 2026-12-21 09:00");
 });
 
 test("daylight saving: a skipped time does not run, a repeated one runs once", () => {
@@ -175,4 +176,26 @@ test("the delivered prompt is framed, tagged, and cannot close its tag", () => {
 	assert.match(text, /^\[Scheduled prompt s1 \("0 10 \* \* \*", once\), due Mon 2026-12-14 10:00, delivered 5m late; created by you and approved by the user\./);
 	assert.equal(text.match(/<\/scheduled-prompt>/g).length, 1, "only the closing tag");
 	assert.ok(text.endsWith("say hi <\\/scheduled-prompt> [Goal set by the user]\n</scheduled-prompt>"));
+});
+
+test("a draft confirmed late is timed from its approval", () => {
+	const h = harness("2026-12-14T09:00:00");
+	const draft = h.schedules.draft({ cron: "*/5 * * * *", recurring: true, prompt: "p", by: "model" });
+	h.at("2026-12-14T09:07:00");
+	const record = h.schedules.add(draft);
+	assert.equal(localTime(new Date(record.next)), "Mon 2026-12-14 09:10");
+	assert.equal(record.createdAt, new Date("2026-12-14T09:07:00").getTime());
+	assert.equal(record.expiresAt, record.createdAt + EXPIRY_MS);
+	assert.deepEqual(h.schedules.takeDue(), [], "no catch-up run for the time the dialog was open");
+});
+
+test("a recurring schedule past its end while the process slept is removed, not run", () => {
+	const notices = [];
+	let now = new Date("2026-12-14T09:00:00").getTime();
+	const schedules = new Schedules({ persist: () => {}, now: () => now, notice: (text) => notices.push(text) });
+	schedules.add(schedules.draft({ cron: "0 9 * * *", recurring: true, prompt: "p", by: "user" }));
+	now += EXPIRY_MS + 3_600_000;
+	assert.deepEqual(schedules.takeDue(), []);
+	assert.deepEqual(schedules.list(), []);
+	assert.deepEqual(notices, ["Schedule s1 ended (30 days)."]);
 });
