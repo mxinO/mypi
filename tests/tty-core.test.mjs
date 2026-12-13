@@ -124,6 +124,25 @@ test("a secret's echo is left out of the log too, even when it comes in pieces",
 	assert.equal(t.log, "Code: \nWelcome\n-oops\n");
 });
 
+test("a line the user typed is removed wherever it shows up later: a redraw, or after other output", () => {
+	for (const output of ["\x1b[0G\x1b[2K? Code: 424242\r\nok\r\n", "\r\x1b[K? Code: 424242\r\nok\r\n", "checking...\r\n424242\r\nok\r\n"]) {
+		const t = term();
+		t.term.push("? Code: ");
+		t.term.take();
+		t.term.typed("424242\n", true);
+		t.term.push(output);
+		const shown = t.term.take().text;
+		assert.doesNotMatch(t.log, /424242/, JSON.stringify(output));
+		assert.doesNotMatch(shown, /424242/, JSON.stringify(output));
+		assert.match(shown, /ok\n$/);
+	}
+	// A very short line is not removed from other output, only from its own echo.
+	const t = term();
+	t.term.typed("y\n", true);
+	t.term.push("y\r\nyes, copying\r\n");
+	assert.equal(t.log, "\nyes, copying\n");
+});
+
 test("output not taken stays unread, and a flood keeps only the newest", () => {
 	const t = term();
 	t.term.push("a\r\n");

@@ -11,6 +11,8 @@ export const RESULT_CHARS = 8 * 1024;
 const UNREAD_KEEP = 32 * 1024;
 /** The most text one send may type. A pipe takes up to 4096 bytes in one piece, or nothing. */
 export const SEND_BYTES = 4096;
+/** A line the user types is removed wherever it shows up once it is at least this long. */
+const SECRET_MIN = 4;
 
 const ESC = "\x1b";
 const CARRY_MAX = 4096;
@@ -215,8 +217,9 @@ export type WaitEnd = "quiet" | "ended" | "timeout" | "aborted";
 
 /**
  * A `tty` command's terminal: cleans its output into the log (`sink`) and keeps what no result has
- * shown yet. Typed text that the terminal echoes is left out of results; a secret's echo is left out
- * of the log too, since the model may read the log.
+ * shown yet. Typed text that the terminal echoes is left out of results. A line the user types may be
+ * a secret: its echo is left out of the log too (the model may read the log), and so is the line
+ * wherever it shows up later, since prompt libraries redraw the answered line.
  */
 export class Term {
 	readonly cleaner = new LineCleaner();
@@ -233,6 +236,8 @@ export class Term {
 	private echo?: { at: number; text: string };
 	/** The rest of a secret's echo, still to be left out of the log. */
 	private hidden = "";
+	/** Lines the user typed, removed from everything later logged or shown. */
+	private readonly secrets: string[] = [];
 	/** The unread output as last seen, and when it last changed. */
 	private seen = "";
 	private changes = 0;
@@ -258,7 +263,10 @@ export class Term {
 		const echo = echoOf(text);
 		this.echo = { at: this.end, text: echo };
 		// Only the text before Enter: the line break stays, so the next line does not join the prompt.
-		this.hidden = secret ? echo.split("\n")[0] : "";
+		const line = secret ? echo.split("\n")[0] : "";
+		this.hidden = line;
+		// A very short line ("y") would also cut ordinary output; its plain echo is still removed.
+		if (line.length >= SECRET_MIN) this.secrets.push(line);
 	}
 
 	/** Takes the unread output, which then counts as read: call only when it goes to the model. */
@@ -325,12 +333,12 @@ export class Term {
 	/** The unread output, the current line included, without the echo of typed text. */
 	private unread(): string {
 		const view = this.text.slice(this.mark - this.base) + this.cleaner.pending();
-		if (!this.echo) return view;
+		if (!this.echo) return this.redact(view);
 		const at = Math.max(0, this.echo.at - this.mark);
 		const after = view.slice(at);
 		let same = 0;
 		while (same < after.length && same < this.echo.text.length && after[same] === this.echo.text[same]) same++;
-		return view.slice(0, at) + after.slice(same);
+		return this.redact(view.slice(0, at) + after.slice(same));
 	}
 
 	private commit(out: string) {
@@ -341,10 +349,16 @@ export class Term {
 			this.hidden = same < out.length ? "" : this.hidden.slice(same);
 			out = out.slice(same);
 		}
+		out = this.redact(out);
 		if (!out) return;
 		this.sink(out);
 		this.text += out;
 		this.trim();
+	}
+
+	private redact(text: string): string {
+		for (const secret of this.secrets) text = text.split(secret).join("");
+		return text;
 	}
 
 	private trim() {

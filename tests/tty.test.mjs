@@ -43,7 +43,7 @@ function exec(command, env, onData, signal, timeoutMs) {
 }
 
 function harness() {
-	const h = { notes: [] };
+	const h = { notes: [], firsts: new Map() };
 	h.shells = new Shells({ notify: (note) => h.notes.push(note.text), persist() {}, changed() {} });
 	all.push(h.shells);
 	h.start = (command, { timeoutMs, env = {} } = {}) => {
@@ -52,6 +52,7 @@ function harness() {
 		const run = prepareTty(dir, id, command, "/bin/bash", { ...process.env, ...env });
 		const controller = new AbortController();
 		h.shells.start({ id, command, file, owner: "s" }, () => (run.kill(), controller.abort()), run.input);
+		h.firsts.set(id, h.shells.read(id, { fresh: false, seconds: 10, first: true }));
 		h.done = exec(run.command, run.env, (chunk) => h.shells.write(id, chunk), controller.signal, timeoutMs)
 			.then(
 				(result) => h.shells.exit(id, { exitCode: result.exitCode }),
@@ -64,7 +65,12 @@ function harness() {
 			.finally(() => run.cleanup());
 		return { id, file, run };
 	};
-	h.read = (id, fresh = true, seconds = 10, signal) => h.shells.read(id, { fresh, seconds, signal });
+	// The first read is the start result's, begun at once as shell.ts does; it waits for the first output.
+	h.read = (id, fresh = true, seconds = 10, signal) => {
+		const first = h.firsts.get(id);
+		h.firsts.delete(id);
+		return first ?? h.shells.read(id, { fresh, seconds, signal });
+	};
 	return h;
 }
 
@@ -154,10 +160,12 @@ test("a stop kills the whole terminal session: a child ignoring SIGHUP and a job
 
 test("a timeout kills the terminal session too", { skip }, async () => {
 	const h = harness();
-	h.start('(trap "" HUP; exec sleep 7773) & sleep 30', { timeoutMs: 1000 });
+	const { id } = h.start('(trap "" HUP; exec sleep 7773) & sleep 30', { timeoutMs: 1000 });
 	await h.done;
 	assert.deepEqual(processes("sleep 7773"), []);
-	assert.match(h.notes[0], /was killed at its 1-second timeout/);
+	// It printed nothing, so the start result was still waiting: the end is reported there.
+	assert.match(await h.read(id), /^\[b1 was killed at its 1-second timeout\.\]/);
+	assert.deepEqual(h.notes, []);
 });
 
 test("the guard blocks a forced rm typed into a shell, across sends", { skip }, async () => {

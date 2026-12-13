@@ -201,7 +201,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 				const definition = createBashToolDefinition(ctx.cwd, { shellPath, commandPrefix, operations });
 				const startedText = async ({ id, file }: { id: string; file: string }) => {
 					if (!tty) return text(`Started background command ${id}; its output is written to ${file}, and a message reports when it ends.`);
-					const first = await shells.read(id, { fresh: false, seconds: TTY_START_SECONDS, signal });
+					const first = await shells.read(id, { fresh: false, seconds: TTY_START_SECONDS, signal, first: true });
 					if (!first) return text(`Started background command ${id} in a terminal; type into it with task_send. Its output is written to ${file}, and a message reports when it ends.`);
 					// The first result already says when the command ended, so no message follows.
 					if (shells.get(id)?.status !== "running") return text(`Ran ${id} in a terminal; its output is in ${file}.\n\n${first}`);
