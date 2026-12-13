@@ -2,7 +2,7 @@
 
 Status: approved and built (`extensions/tty-core.ts`, `extensions/tty.ts`, `shell-core.ts`, `shell.ts`,
 `tasks.ts`). The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini
-(four rounds, until all four found it ready).
+(eight rounds, until all four found it ready).
 
 ## Problem
 
@@ -246,7 +246,7 @@ Text the agent sends is in the transcript and goes to the model provider. So:
   echo of the user's line is left out of the output file as well as the results, since the agent
   may read the file; the agent's own sends stay in the file. Prompt libraries (the one `gh` uses,
   inquirer) redraw the answered line, so a user's line of 4 or more characters is also replaced by
-  `[typed by the user]` wherever it shows up later in the command's output (a visible mark, so the
+  `[user input hidden]` wherever it shows up later in the command's output (a visible mark, so the
   output around it still reads right); a shorter one ("y") is only left out of its own echo. A user send does not wake the agent; the command's end does.
 - A program that turns echo off keeps it off: what the user or agent types there is not in the
   output.

@@ -137,10 +137,10 @@ test("a line the user typed is replaced wherever it shows up later: a redraw, or
 		assert.match(shown, /ok\n$/);
 	}
 	// What is around the line still reads right, and the mark itself is not replaced again.
-	for (const [line, expected] of [["main", "Switched to branch '[typed by the user]'"], ["user", "hello [typed by the user]"]]) {
+	for (const [line, expected] of [["main", "Switched to branch '[user input hidden]'"], ["user", "hello [user input hidden]"]]) {
 		const r = term();
 		r.term.typed(`${line}\n`, true);
-		r.term.push(`${line}\r\n${expected.replace("[typed by the user]", line)}\r\n`);
+		r.term.push(`${line}\r\n${expected.replace("[user input hidden]", line)}\r\n`);
 		r.term.take();
 		assert.equal(r.log, `\n${expected}\n`);
 	}

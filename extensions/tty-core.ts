@@ -14,7 +14,7 @@ export const SEND_BYTES = 4096;
 /** A line the user types is replaced wherever it shows up once it is at least this long. */
 const SECRET_MIN = 4;
 /** What replaces a line the user typed, so output around it still reads right. */
-export const TYPED_MARK = "[typed by the user]";
+export const TYPED_MARK = "[user input hidden]";
 
 const ESC = "\x1b";
 const CARRY_MAX = 4096;
