@@ -16,14 +16,18 @@ test("every manifest entry is an existing file (Pi silently skips a missing path
 	}
 });
 
-test("no second copy of Pi is installed (plugins declare it as a peer)", () => {
+test("no second copy of Pi is installed (mypi declares it as a peer)", () => {
+	for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox"]) {
+		assert.equal(pkg.peerDependencies?.[name], "*", `${name} must be a peer with range "*"`);
+		assert.equal(pkg.dependencies[name], undefined, `${name} must not be a dependency`);
+	}
 	assert.equal(existsSync(join(REPO_DIR, "node_modules", "@earendil-works")), false);
 	assert.equal(existsSync(join(REPO_DIR, "node_modules", "typebox")), false);
 });
 
-test("plugins are pinned to exact versions", () => {
+test("dependencies are pinned to exact versions", () => {
 	for (const [name, spec] of Object.entries(pkg.dependencies)) {
-		assert.match(spec, /^(\d+\.\d+\.\d+|git\+ssh:\/\/.+#[0-9a-f]{40})$/, `${name}@${spec} is not an exact pin`);
+		assert.match(spec, /^\d+\.\d+\.\d+$/, `${name}@${spec} is not an exact pin`);
 	}
 });
 

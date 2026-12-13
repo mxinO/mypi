@@ -1,47 +1,76 @@
 # mypi
 
-A full-featured [Pi](https://pi.dev) harness: the tools Claude Code and Codex give their models,
-as Pi extensions of its own. Each is held to the context those harnesses spend on the same job: a
-session's first request is ~3.6k tokens, against ~1.3k for Pi alone. It bundles no outside plugin;
-install others (Google Workspace, for example) as separate Pi packages. Design and rules:
-[DESIGN.md](DESIGN.md).
+**Pi, as a full coding harness.** [Pi](https://pi.dev) is a fine minimal agent: four tools
+(`read`, `bash`, `edit`, `write`) and an extension API. What it lacks is what Claude Code and Codex
+give their models: web search, subagents, background commands, goals and a todo list. mypi adds
+them, as one Pi package.
 
-| Adds | From | Tools the model sees |
-|---|---|---|
-| Web search and fetch (like Claude Code's `WebSearch`, `WebFetch`), search through your own OpenAI Responses endpoint | mypi (`extensions/web.ts`) | `web_search`, `web_fetch` |
-| Subagents (like Claude Code's and Codex's: background, same harness, fork, worktree) | mypi (`extensions/tasks.ts`, `agent.ts`) | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
-| Goals (like Codex's and Claude Code's `/goal`: work across turns until done; waits for background tasks) | mypi (`extensions/goal.ts`) | `/goal`; `update_goal` only while a goal runs |
-| Todo list (whole-list, like Codex and Claude Code) | mypi (`extensions/todo.ts`) | `todo_write` |
-| Background shell commands (like Claude Code's: `run_in_background`, notified when they end) | mypi (`extensions/shell.ts`) | `bash` gains `run_in_background`; `task_stop`, `task_list`, `/tasks` shared with subagents |
-| Guard against forced `rm` (like Codex), plus one rule on irreversible actions | mypi (`extensions/command-guard.ts`) | none (checks `bash` commands, foreground or background) |
+## Why another one
 
-## Install or update
+Pi's popular plugins fill these gaps, but they were hard to rely on with today's models:
+
+- **They cost context.** With them, a session's first request was ~7.1k tokens. With mypi it is
+  ~3.6k (Pi alone: ~1.3k).
+- **They work differently from what models are trained on.** Pi's todo plugins edit items by id.
+  Codex, Claude Code and DeepSeek Harness send the whole list every time, which models know and
+  which cannot drift.
+- **They had real bugs.** pi-subagents ran its children with no extensions, so a child skipped
+  the safety guard; in a live check, one deleted a directory with `rm -rf`. pi-background-tasks
+  sent its "command finished" notice once, and it was lost on Esc or at the end of a run.
+- **They are large.** pi-web-access is a 30k-line bundle with ~40 search providers, a browser and
+  cookie fetching, to search and fetch a page.
+
+## What makes mypi different
+
+- **Built from the harnesses models are trained with.** Each tool follows what Claude Code, Codex
+  and DeepSeek Harness do for the same job, and is held to the context they spend on it.
+- **Wording reviewed by several model families.** Every tool description and message the model
+  reads was reviewed by GPT, Claude and Gemini models until all of them found it clear, and none of
+  it may make the agent less careful.
+- **Tested for effects.** Tests check what actually changed (a file, a task's output, a goal's
+  state), not that a call returned. A contract test pins the exact tools and commands a session
+  gets, and `npm run test:pi` checks a new Pi version before you upgrade.
+- **Small and self-contained.** Only mypi's own code and five pinned libraries, no copy of Pi, and
+  nothing in your config but its package entry. It bundles no outside plugin; install others
+  (Google Workspace, for example) as separate Pi packages.
+
+Design and rules: [DESIGN.md](DESIGN.md).
+
+## What you get
+
+| Feature | Tools the model sees |
+|---|---|
+| Web search and fetch, like Claude Code's `WebSearch` and `WebFetch`; search goes through your own OpenAI Responses endpoint | `web_search`, `web_fetch` |
+| Subagents, like Claude Code's and Codex's: same harness, background, fork, worktree | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
+| Goals, like Codex's and Claude Code's `/goal`: work across turns until done | `/goal`; `update_goal` only while a goal runs |
+| Todo list, whole-list like Codex and Claude Code | `todo_write` |
+| Background shell commands, like Claude Code's: notified when they end | `bash` gains `run_in_background` |
+| Guard against forced `rm`, like Codex, plus one rule on irreversible actions | none (checks every `bash` command) |
+
+## Install, update, remove
+
+mypi installs with Pi's own package manager, pinned to a release tag:
 
 ```sh
-git clone git@github.com:mxinO/mypi.git && mypi/install.sh
+pi install git:github.com/mxinO/mypi@v0.1.0
 ```
 
-Needs Node >= 22.19, npm >= 12 and `pi` on `PATH`. Web search and `web_fetch`'s answers also need
-a Responses endpoint set up under `mypi.web` (below).
+While the repository is private, use the SSH form, `git:git@github.com:mxinO/mypi@v0.1.0`.
 
-`install.sh` builds a new release under `~/.pi/mypi/releases/`, runs the offline tests in it, then
-points `~/.pi/mypi/current` at it and applies the configuration. Running Pi sessions keep the
-release they loaded; new sessions get the new one. To update: `git pull && ./install.sh`.
+Needs Node >= 22.19 and Pi 1.10.0 (the version the tests run on). Pi clones the repository to
+`~/.pi/agent/git/github.com/mxinO/mypi`, installs its dependencies and adds the source to
+`packages` in `~/.pi/agent/settings.json`. New Pi sessions load mypi; running ones keep what they
+loaded.
 
-- `./install.sh --dry-run` lists the configuration changes without making them.
-- `./install.sh --uninstall` restores every configuration value mypi changed and removes
-  `~/.pi/mypi`.
+- Update: `pi install` the new tag; it replaces the old one. A pin is a tag or a full commit
+  SHA (Pi cannot fetch a short one), and `pi update` leaves a pin where it is.
+- Remove: `pi remove` the source you installed, without the tag.
+- Develop: `pi install /path/to/checkout` loads a checkout in place (run `npm ci` in it first).
 
-## What it changes in `~/.pi/agent`
+mypi changes nothing else in `~/.pi/agent`. A standalone `pi-web-access` package clashes with
+mypi's web tools; remove it first.
 
-Only the keys in `config/`, never whole files; everything else in those files is yours. Values a
-key had before are recorded in `~/.pi/agent/.mypi/state.json` (for `--uninstall`), and each run
-backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
-
-- `settings.json`: the `mypi` package entry (replacing a standalone `pi-web-access` entry, whose
-  tools would clash; your other packages are left alone).
-
-Managed values are re-applied on every install: change them in `config/` and reinstall.
+## Settings
 
 Subagent models are yours to set: list the models a subagent may run on in `settings.json` (or a
 project's `.pi/settings.json`), with an optional note the model sees. Without a list, subagents use
@@ -79,17 +108,19 @@ with the `web_search` tool, and the key of `authProvider`'s models in Pi is sent
 ## Upgrading a dependency
 
 ```sh
-npm run upgrade -- undici@8.13.0   # exact version; re-applies patches and runs the tests
+npm install --save-exact undici@8.13.0 && npm test
 ```
 
 The contract test (`tests/contract.test.mjs`) lists the exact tools and commands a session gets.
 When an upstream adds one, decide whether to keep it (add it to the list) or configure it away.
-Then commit and run `./install.sh`.
+Then commit, tag a release, and update.
 
 ## Tests
 
 ```sh
-npm test            # manifest, configuration, and an offline Pi session (contract)
+npm test            # manifest, unit tests, and an offline Pi session (contract)
+npm run check       # type check against the Pi on PATH
+npm run test:pi -- 1.11.0 [--live]   # all of the above on another Pi, before upgrading to it
 npm run test:live   # real web search, todo, guard, background commands and subagents (uses your model;
                     # MYPI_LIVE_MODEL=<id> picks another model of the same provider)
 ```
@@ -98,5 +129,7 @@ npm run test:live   # real web search, todo, guard, background commands and suba
 
 - Background command output goes to `$TMPDIR/mypi-<uid>/<session id>/b1.log`, left to the system's
   temporary-file cleanup.
-- Patches, if any, live in `patches/` (patch-package), each linking the upstream change that
-  would make it unnecessary.
+
+## License
+
+[MIT](LICENSE)
