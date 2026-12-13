@@ -2,6 +2,7 @@
 // reported exactly once, its output file is complete when the report is sent, and restarts are reported.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -253,39 +254,55 @@ test("a tty command's unread output survives an aborted wait", async () => {
 });
 
 test("a long result keeps its first and last lines, with the middle named, and its status after them", () => {
-	const lines = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`);
-	const file = join(dir, "long.log");
-	writeFileSync(file, `${lines.join("\n")}\n`);
-	const pi = `${lines.slice(3000).join("\n")}\n\n[Showing lines 3001-5000 of 5000. Full output: ${file}]\n\nCommand exited with code 1`;
-	const text = headAndTail(pi);
-	assert.ok(text.startsWith("line 1\nline 2\n"), text.slice(0, 40));
-	assert.ok(text.includes(`line 1000\n\n(lines 1001-4000 of 5000 omitted; the whole output is in ${file})\n\nline 4001\n`));
-	assert.ok(!text.includes("line 1001\n") && !text.includes("line 4000\n"));
-	assert.ok(text.endsWith("line 5000\n\nCommand exited with code 1"), text.slice(-60));
+	// Pi's own temp files: <tmpdir>/pi-bash-<16 hex>.log.
+	const piFile = () => join(tmpdir(), `pi-bash-${randomBytes(8).toString("hex")}.log`);
+	const made = [];
+	const write = (content) => {
+		const path = piFile();
+		writeFileSync(path, content);
+		made.push(path);
+		return path;
+	};
+	try {
+		const lines = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`);
+		const file = write(`${lines.join("\n")}\n`);
+		const pi = `${lines.slice(3000).join("\n")}\n\n[Showing lines 3001-5000 of 5000. Full output: ${file}]\n\nCommand exited with code 1`;
+		const text = headAndTail(pi);
+		assert.ok(text.startsWith("line 1\nline 2\n"), text.slice(0, 40));
+		assert.ok(text.includes("line 1000\n\n(lines 1001-4000 of 5000 omitted)\n\nline 4001\n"));
+		assert.ok(!text.includes("line 1001\n") && !text.includes("line 4000\n"));
+		assert.ok(text.endsWith(`line 5000\n\n[Lines 1001-4000 of 5000 omitted above. Full output: ${file}]\n\nCommand exited with code 1`), text.slice(-120));
+		assert.equal(text.indexOf(file), text.lastIndexOf(file), "the file is named once, in the last note");
 
-	// Cut by bytes: each half holds 25KB of whole lines.
-	const wide = Array.from({ length: 400 }, (_, i) => `${String(i + 1).padStart(4, "0")} ${"x".repeat(195)}`);
-	const wideFile = join(dir, "wide.log");
-	writeFileSync(wideFile, `${wide.join("\n")}\n`);
-	const cut = headAndTail(`...\n\n[Showing lines 145-400 of 400 (50.0KB limit). Full output: ${wideFile}]`);
-	const kept = cut.split("\n").filter((line) => / x+$/.test(line));
-	// 201 bytes a line with its newline.
-	assert.equal(kept.length, 2 * Math.floor((25 * 1024) / 201));
-	assert.ok(cut.startsWith("0001 ") && cut.endsWith(`0400 ${"x".repeat(195)}`));
-	assert.ok(kept.every((line) => line.length === 200), "no cut line");
+		// Cut by bytes: each half holds 25KB of whole lines.
+		const wide = Array.from({ length: 400 }, (_, i) => `${String(i + 1).padStart(4, "0")} ${"x".repeat(195)}`);
+		const wideFile = write(`${wide.join("\n")}\n`);
+		const cut = headAndTail(`...\n\n[Showing lines 145-400 of 400 (50.0KB limit). Full output: ${wideFile}]`);
+		const kept = cut.split("\n").filter((line) => / x+$/.test(line));
+		// 201 bytes a line with its newline.
+		assert.equal(kept.length, 2 * Math.floor((25 * 1024) / 201));
+		assert.ok(cut.startsWith("0001 ") && cut.includes(`0400 ${"x".repeat(195)}\n\n[Lines 128-273 of 400 omitted above.`));
+		assert.ok(kept.every((line) => line.length === 200), "no cut line");
 
-	// A note-like line inside the output is not Pi's note: only the one ending the text counts.
-	const decoy = join(dir, "decoy.log");
-	writeFileSync(decoy, "SECRET\n".repeat(3000));
-	const quoted = `x\n\n[Showing lines 1-2 of 3000. Full output: ${decoy}]\nmore output`;
-	assert.equal(headAndTail(quoted), quoted);
-	const both = `${quoted}\n\n[Showing lines 3001-5000 of 5000. Full output: ${file}]`;
-	assert.ok(headAndTail(both).startsWith("line 1\n") && !headAndTail(both).includes("SECRET"));
-	assert.equal(headAndTail(both, decoy), both, "the file must be the one Pi saved");
+		// A note-like line inside the output is not Pi's note: only the one ending the text counts.
+		const decoy = write("SECRET\n".repeat(3000));
+		const quoted = `x\n\n[Showing lines 1-2 of 3000. Full output: ${decoy}]\nmore output`;
+		assert.equal(headAndTail(quoted), quoted);
+		const both = `${quoted}\n\n[Showing lines 3001-5000 of 5000. Full output: ${file}]`;
+		assert.ok(headAndTail(both).startsWith("line 1\n") && !headAndTail(both).includes("SECRET"));
+		assert.equal(headAndTail(both, decoy), both, "the file must be the one Pi saved");
+		// Only Pi's own temp files are read.
+		const other = join(dir, "other.log");
+		writeFileSync(other, "SECRET\n".repeat(3000));
+		const foreign = `x\n\n[Showing lines 1-2 of 3000. Full output: ${other}]`;
+		assert.equal(headAndTail(foreign), foreign);
 
-	// Not Pi's line or byte note (one very long line), or a file gone: unchanged.
-	const partial = "...\n\n[Showing last 50.0KB of line 1 (line is 2.0MB). Full output: /tmp/x]";
-	assert.equal(headAndTail(partial), partial);
-	const gone = `x\n\n[Showing lines 2-3 of 3000. Full output: ${join(dir, "missing.log")}]`;
-	assert.equal(headAndTail(gone), gone);
+		// Not Pi's line or byte note (one very long line), or a file gone: unchanged.
+		const partial = "...\n\n[Showing last 50.0KB of line 1 (line is 2.0MB). Full output: /tmp/x]";
+		assert.equal(headAndTail(partial), partial);
+		const gone = `x\n\n[Showing lines 2-3 of 3000. Full output: ${piFile()}]`;
+		assert.equal(headAndTail(gone), gone);
+	} finally {
+		for (const path of made) rmSync(path, { force: true });
+	}
 });

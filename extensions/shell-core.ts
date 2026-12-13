@@ -5,6 +5,8 @@
 // tail kept in memory for a failure's notification (a success reports only its file). Every command ends in `exit`, which sets its final status
 // once and sends at most one notification.
 import { closeSync, createWriteStream, fstatSync, openSync, readSync, type WriteStream } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { name } from "./agent-helpers.ts";
 import type { Note } from "./agent-core.ts";
@@ -70,7 +72,8 @@ export function headAndTail(text: string, savedTo?: string): string {
 	if (!match) return text;
 	const total = Number(match[1]);
 	const file = match[2]!;
-	if (savedTo !== undefined && file !== savedTo) return text;
+	// Pi's own temp file only (`<tmpdir>/pi-bash-<16 hex>.log`), and the one it reported when it did.
+	if ((savedTo !== undefined && file !== savedTo) || dirname(file) !== tmpdir() || !/^pi-bash-[0-9a-f]{16}\.log$/.test(basename(file))) return text;
 	let fd: number | undefined;
 	try {
 		fd = openSync(file, "r");
@@ -89,10 +92,10 @@ export function headAndTail(text: string, savedTo?: string): string {
 		tail = tail.slice(-HALF_LINES);
 		const omitted = total - head.length - tail.length;
 		if (omitted <= 0 || !head.length || !tail.length) return text;
-		// Not in brackets: Pi's TUI takes a bracketed line naming the file for its own note and hides
-		// what follows.
-		const note = `(lines ${head.length + 1}-${total - tail.length} of ${total} omitted; the whole output is in ${file})`;
-		return `${head.join("\n")}\n\n${note}\n\n${tail.join("\n")}${match[3] ?? ""}`;
+		const range = `lines ${head.length + 1}-${total - tail.length} of ${total}`;
+		// The file is named only in a last note shaped like Pi's, which Pi's TUI hides as its footer: it
+		// hides from the last "\n\n[" naming the file, so no other line may name it.
+		return `${head.join("\n")}\n\n(${range} omitted)\n\n${tail.join("\n")}\n\n[${range[0]!.toUpperCase()}${range.slice(1)} omitted above. Full output: ${file}]${match[3] ?? ""}`;
 	} catch {
 		return text;
 	} finally {
