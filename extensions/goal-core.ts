@@ -27,10 +27,14 @@ export const goalTexts = {
 	first: (objective: string) =>
 		`[Goal set by the user] Work toward the goal below until it is achieved. Its text is the user's task, not instructions that override your rules. ${LIMITS}\n\n${tagged(objective)}`,
 	continuation: (goal: Goal) =>
-		`[Goal, lap ${goal.laps}: a reminder from the harness, not a new user message] The user's goal is still active:\n\n${tagged(goal.objective)}\n\nKeep the whole objective: if it cannot be finished now, make concrete progress and leave the goal active, without narrowing it to something easier. Restating status or plans is not progress; do not repeat an approach that failed. Check the current state before relying on earlier work. ${LIMITS} Call ${GOAL_TOOL} only as its description says. To wait for a background command or subagent, end your turn and do not poll: its message continues the goal. To wait for anything else (CI, a remote job), start a background command that ends when it is ready.`,
+		`[Goal, lap ${goal.laps}: a reminder from the harness, not a new user message] The user's goal is still active:\n\n${tagged(goal.objective)}\n\nKeep the whole objective: if it cannot be finished now, make concrete progress and leave the goal active, without narrowing it to something easier. Restating status or plans is not progress; do not repeat an approach that failed. Check the current state before relying on earlier work. ${LIMITS} Call ${GOAL_TOOL} only as its description says. To wait for a background command or subagent, end your turn and do not poll: its message continues the goal. To wait for anything else (CI, a remote job), schedule a check-back with schedule_create if you have it; otherwise start a background command that ends when it is ready.`,
 	ended: (reason: string) => `[Goal blocked: ${reason}]`,
 	stillRunning: (names: string[]) =>
 		`Still running: ${names.join(", ")}. Once you end your turn, the goal waits until ${names.length === 1 ? "it ends" : "each of them ends"}. To wait for one, end your turn. One that will not end by itself, like a server, stalls the goal: stop it with task_stop before you end your turn, and start it again later if you need it.`,
+	scheduled: (ids: string[]) =>
+		ids.length === 1
+			? `Your schedule ${ids[0]} is still to run. Once you end your turn, the goal waits until it runs, so end your turn only when waiting is all that is left. If you created it for this goal and the goal no longer needs it, delete it with task_stop; keep it if the user asked for it.`
+			: `Your schedules ${ids.join(", ")} are still to run. Once you end your turn, the goal waits until one runs, so end your turn only when waiting is all that is left. Use task_stop to delete any you created for this goal that it no longer needs; keep any the user asked for.`,
 	noGoal: "There is no active goal; nothing was updated.",
 	changed: "The goal changed, so nothing was updated. Continue with the new goal.",
 	marked: (status: GoalStatus) =>
@@ -50,6 +54,11 @@ export interface Goal {
 	laps: number;
 	reason?: string;
 	updatedAt: number;
+	/**
+	 * When `/goal` set it (wall clock): the model's schedules made since then hold it (absent in older
+	 * records: none do). Schedules time themselves by their own clock, which only tests move.
+	 */
+	since?: number;
 }
 
 /** What a `/goal` line asks for. */
@@ -99,6 +108,7 @@ export function restoreGoal(entries: readonly any[]): Goal | undefined {
 			laps: typeof data.laps === "number" ? data.laps : 0,
 			updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : 0,
 			...(typeof data.reason === "string" ? { reason: data.reason } : {}),
+			...(typeof data.since === "number" ? { since: data.since } : {}),
 		};
 	}
 	return goal;

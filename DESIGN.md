@@ -40,7 +40,7 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~0.8k | ~3.4k | ~4.2k |
+| mypi | ~0.8k | ~3.5k | ~4.3k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
 subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and
@@ -48,8 +48,18 @@ pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_i
 pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
 The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k; interactive commands
 (`bash`'s `tty` and `task_send`) ~0.3k; `goal_update` ~0.35k, offered in every request so the tool list
-never changes (see "Prompt cache"). The interactive TUI adds `schedule_create`, ~0.3k (not in the
-table, which is measured in RPC mode).
+never changes (see "Prompt cache"). The interactive TUI, or an RPC host that enables schedules, adds
+`schedule_create`, ~0.4k (not in the table, which is measured in RPC mode).
+
+### Tool descriptions say when to use a tool
+
+Each description says when the tool helps (subagents for independent parallel work or a broad
+search; `web_search` for what may have changed since training; `todo_write` for three or more
+steps; `schedule_create` to check back on long work), so the model uses it on its own judgement, as
+Claude Code's descriptions do, rather than only when the user names it. Codex limits subagents and
+schedules to the user's explicit request; mypi does not, since a model that follows text in a file
+would do as much with `bash`. Limits that matter stay in place: four subagents run at once; at most 20
+schedules, recurring ones ending after 30 days; and the guards on `bash`, `edit` and `write`.
 
 ### Subagents are mypi's own
 
@@ -282,9 +292,13 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   latest on the current branch wins. Restored at session start and on `/tree`; a fork restores an
   active goal as paused. Registered by tasks.ts, so subagents never get it.
 - **The loop** runs at Pi's settle boundary, after tasks.ts's handler: when the goal is active, no
-  earlier handler continues and no task is busy (running commands or subagents, or task messages not
-  yet delivered), it gives one more request with a hidden continuation restating the goal. While a
-  task is busy it does nothing and counts nothing: the task's message starts the next turn.
+  earlier handler continues and no task is busy (running commands or subagents, task messages not
+  yet delivered, or schedules the model made), it gives one more request with a hidden continuation
+  restating the goal. While a task is busy it does nothing and counts nothing: the task's message,
+  or the schedule's run, starts the next turn. Running commands and schedules are named to the
+  model once first, so one that never ends cannot stall the goal unseen. Only schedules the model
+  made since the goal was set hold it, and only where schedules fire; deleting the one the goal
+  waits for starts its next lap.
 - **Setting a goal** starts a turn when idle in the TUI, print and JSON mode (print and JSON wait for
   the whole goal); in RPC the client starts it. Mid-run the goal arrives as a hidden steer. In RPC
   and after a restart the goal is restated, hidden, when the next run starts.
@@ -306,12 +320,13 @@ A prompt that starts a turn in this session at a cron time, once or repeatedly, 
 in Pi-free `schedule-core.ts`); the design, with the references compared, is
 [docs/scheduled-prompts.md](docs/scheduled-prompts.md).
 
-- **The interactive TUI only.** An RPC host may run several processes on one session file, each of
-  which would fire every schedule, and print and JSON mode end when the run settles. Elsewhere
-  saved schedules are listed but never fired or changed.
+- **The interactive TUI, and RPC when the host sets `MYPI_SCHEDULES=1`.** An RPC host may run several
+  processes on one session file, each of which would fire every schedule, so it opts in only if it
+  runs one process per session and keeps it running while the session has schedules. Print and JSON
+  mode end when the run settles. Elsewhere saved schedules are listed but never fired or changed.
 - **One model tool**, `schedule_create` (5-field cron in local time, a required `recurring`, a prompt
-  of at most 4,000 characters). The user confirms every schedule the model creates. `/schedule`
-  is the user's way. `task_list` and `/tasks` list schedules; `task_stop` and `/tasks stop`
+  of at most 4,000 characters). No confirmation, as in Claude Code: the user is shown every schedule
+  the model creates. `/schedule` is the user's way. `task_list` and `/tasks` list schedules; `task_stop` and `/tasks stop`
   delete them.
 - **Saved in the session file** (`mypi-schedule` entries), session-level like background tasks: a
   fork does not adopt them, `/tree` changes nothing, and `/resume` restores them. A recurring
@@ -380,7 +395,8 @@ session:
 - Rules, tool descriptions and the subagent note are constant; the `bash` override and the
   subagent-model enum are registered at session start, before the first request.
 - `goal_update` is offered in every request, goal or not (see "Goals are mypi's own");
-  `schedule_create` is declared for the whole of a TUI session, and a delivered prompt is an
+  `schedule_create` is declared for the whole of a session where schedules are active (the TUI,
+  or RPC with `MYPI_SCHEDULES=1`), and a delivered prompt is an
   appended message.
 - The date section keeps the first run's day (above); the interrupt note and a new day are
   appended messages.
@@ -402,7 +418,7 @@ change the tool list when servers or tools change.
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
-| Scheduled prompts | mypi's `extensions/schedule.ts` | The TUI only; see "Scheduled prompts are mypi's own". |
+| Scheduled prompts | mypi's `extensions/schedule.ts` | The TUI, or RPC with `MYPI_SCHEDULES=1`; see "Scheduled prompts are mypi's own". |
 | Date, interrupt note, read before edit, shell functions | mypi's `extensions/context.ts`, `file-guard.ts`, `shell-snapshot.ts` | See "What Claude Code and Codex tell the model and Pi does not". |
 
 Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1; the offline tests pass on 1.10.0.

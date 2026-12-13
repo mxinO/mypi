@@ -1,7 +1,8 @@
 // mypi's goals: the user states an objective once with `/goal`, and the agent keeps working across
 // turns until it is achieved, blocked, paused or cleared. The loop runs at Pi's settle boundary and
 // gives one more request at a time, with a hidden message restating the goal. It never runs while
-// background commands or subagents are working: their end message starts the next turn instead.
+// background commands or subagents are working, or the model's schedules for it are pending: their end
+// message, or the schedule's run, starts the next turn instead.
 // Registered by tasks.ts (which knows those tasks and whether this session is a subagent; subagents
 // get no goal). Pure rules live in goal-core.ts. Design: DESIGN.md, "Goals are mypi's own".
 //
@@ -38,9 +39,10 @@ const UpdateParams = Type.Object({
 export interface GoalHost {
 	/**
 	 * What the loop waits for: running subagents and undelivered task messages (`others`), and running
-	 * background commands by name (`commands`, "b1 (npm run dev)").
+	 * background commands by name (`commands`, "b1 (npm run dev)"), and the ids of the model's schedules
+	 * made since `since` that can still fire (`scheduled`, "s1"; the user's own do not hold a goal).
 	 */
-	busy(): { others: number; commands: string[] };
+	busy(since: number | undefined): { others: number; commands: string[]; scheduled: string[] };
 	/** Whether this session is a subagent (decided at session_start). */
 	child(): boolean;
 }
@@ -58,8 +60,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	// Whether a run is going (from agent_start to agent_settled), and whether one started since `/goal`.
 	let running = false;
 	let started = false;
-	// Background commands already named to the model for this goal: a server or watcher never ends, so
-	// the loop names running commands once, then waits for them (the status line says so).
+	// Background commands and the model's schedules already named to the model for this goal: a server or
+	// watcher never ends, so the loop names them once, then waits for them (the status line says so).
 	const named = new Set<string>();
 	let waiting: string[] = [];
 
@@ -150,7 +152,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 					case "show":
 						return report(commandCtx, describe(goal), "info");
 					case "set": {
-						const next: Goal = { goalId: randomUUID(), objective: command.objective, status: "active", laps: 0, updatedAt: now };
+						const next: Goal = { goalId: randomUUID(), objective: command.objective, status: "active", laps: 0, updatedAt: now, since: now };
 						resetCounters();
 						save(next);
 						return announce(next, commandCtx);
@@ -247,14 +249,15 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		lap = { tools: 0, updated: false };
 		if (!enabled || goal?.status !== "active" || event.continue) return;
 		// Subagents running or task messages on the way: those start the next turn.
-		const busy = host.busy();
+		const busy = host.busy(goal.since);
 		const before = waiting.join();
-		waiting = busy.commands;
+		waiting = [...busy.commands, ...busy.scheduled];
 		if (busy.others > 0) return void (waiting.join() !== before && status());
-		// Running commands are waited for too, but named to the model once first: one that never ends (a
-		// server) must not stall the goal unseen.
+		// Running commands and the model's schedules are waited for too, but named to the model once
+		// first: one that never ends (a server) must not stall the goal unseen.
 		const unnamed = busy.commands.filter((command) => !named.has(command));
-		if (!unnamed.length && busy.commands.length) return void (waiting.join() !== before && status());
+		const unnamedScheduled = busy.scheduled.filter((id) => !named.has(id));
+		if (!unnamed.length && !unnamedScheduled.length && waiting.length) return void (waiting.join() !== before && status());
 		waiting = [];
 		const reason = countLap(counters, { failed: event.outcome === "error", tools: done.tools, updated: done.updated });
 		if (reason) {
@@ -269,11 +272,11 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 				],
 			};
 		}
-		for (const command of unnamed) named.add(command);
+		for (const name of [...unnamed, ...unnamedScheduled]) named.add(name);
 		const next: Goal = { ...goal, laps: goal.laps + 1, updatedAt: Date.now() };
 		goal = next;
 		status();
-		const text = unnamed.length ? `${goalTexts.continuation(next)}\n\n${goalTexts.stillRunning(unnamed)}` : goalTexts.continuation(next);
+		const text = [goalTexts.continuation(next), unnamed.length && goalTexts.stillRunning(unnamed), unnamedScheduled.length && goalTexts.scheduled(unnamedScheduled)].filter(Boolean).join("\n\n");
 		return {
 			entries: [
 				...event.entries,
@@ -295,4 +298,27 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		if (!event.aborted || settledCtx.mode !== "tui" || goal?.status !== "active") return;
 		save(withStatus(goal, "paused", "paused by Esc", Date.now()));
 	});
+
+	return {
+		/**
+		 * Called when a schedule changes. A goal waiting with nothing left to wait for (the user deleted
+		 * the schedule it waited for, say) gets its next lap now: nothing else would start one.
+		 */
+		recheck() {
+			if (!enabled || goal?.status !== "active" || running || !waiting.length || !ctx?.isIdle()) return;
+			const busy = host.busy(goal.since);
+			const left = [...busy.commands, ...busy.scheduled];
+			if (busy.others > 0 || left.length) {
+				if (left.join() !== waiting.join()) {
+					waiting = left;
+					status();
+				}
+				return;
+			}
+			waiting = [];
+			const next: Goal = { ...goal, laps: goal.laps + 1, updatedAt: Date.now() };
+			save(next);
+			pi.sendMessage(message(next, goalTexts.continuation(next), false), { triggerTurn: true });
+		},
+	};
 }

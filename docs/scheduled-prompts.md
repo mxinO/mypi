@@ -2,7 +2,7 @@
 
 Status: built (see DESIGN.md, "Scheduled prompts are mypi's own").
 
-The user, or the model at the user's request, schedules a prompt for this session: once at a time
+The user, or the model on its own judgement (to check back on long work, say), schedules a prompt for this session: once at a time
 ("at 15:00, check the deploy") or on a recurring schedule ("every 30 minutes, check the model
 endpoint until it is back"). When it falls due, the prompt starts a turn in this session.
 
@@ -26,17 +26,20 @@ a steer into a running turn. Codex has no CLI scheduler; there is nothing to cop
 
 ## Design
 
-### Scope: this session, in the interactive TUI, saved in its session file
+### Scope: this session, in the interactive TUI or a host's RPC, saved in its session file
 
 A schedule belongs to the session that made it, like Claude Code's, and is saved in that session's
 file (`mypi-schedule` custom entries), so `/resume` or `pi -c` restores it; Claude Code loses it.
 Not a host-level store as in DeepSeek Harness: Pi has no host process, and mypi does not start
 sessions by itself.
 
-- **TUI only in this version.** RPC workers are often several processes on one session file (hosts
-  sharing a home directory), and each would fire every schedule; a run the host did not start also
-  makes its next `prompt` fail as "already processing". Print and JSON mode end when the run
-  settles. Outside the TUI, `schedule_create` and `/schedule` are not registered and saved
+- **The TUI, and RPC when the host sets `MYPI_SCHEDULES=1`.** RPC workers may be several processes
+  on one session file (hosts sharing a home directory), and each would fire every schedule; a run
+  the host did not start also makes its next `prompt` fail as "already processing". A host that
+  sets the variable takes that on: it runs one process per session file, keeps it running while
+  the session has schedules (and starts it again after a restart), and handles runs it did not
+  start. Print and JSON mode end when the run settles. Elsewhere `schedule_create` and `/schedule`
+  are not registered and saved
   schedules stay dormant: listed, never fired, and never changed there (no removal or expiry
   records), since a TUI may have the same session open; the TUI does that work when it next
   restores the session. Two TUIs on one session (`pi -c` in two terminals) still both fire; a lock
@@ -46,14 +49,19 @@ sessions by itself.
   adopt them and `/tree` changes nothing. A schedule acts on the clock, not on the conversation.
 - Subagents get no schedule tool (like goals): a child's final answer ends it.
 - Ids (`s1`, `s2`, ...) are never reused in a session: they continue from the highest saved id.
-- Schedules never count as busy: print mode's settle wait and the goal loop ignore them.
+- Print mode's settle wait ignores schedules. An active goal waits for the model's own schedules
+  as for a running background command: named to the model once, then the goal waits for the next
+  run instead of starting laps it cannot use (the training job is still running). Only schedules
+  the model made since the goal was set hold it, and only where schedules fire; the user's own never
+  do, so a daily reminder cannot stall one. Deleting the schedule the goal waits for starts its
+  next lap.
 
 ### Model tool: one, `schedule_create`; listing and stopping are the task tools'
 
 A schedule is listed and removed like the other things that act on their own in the session:
 `task_list` shows it (id `s1`, cron, next run, who set it, expiry, prompt start) and `task_stop`
 deletes it; the user's `/tasks` and `/tasks stop s1` likewise. One tool instead of three keeps the
-context cost near ~0.3k. `task_list`'s and `task_stop`'s descriptions gain "schedules" (reviewed
+context cost near ~0.4k. `task_list`'s and `task_stop`'s descriptions gain "schedules" (reviewed
 again).
 
 `schedule_create` parameters:
@@ -65,11 +73,13 @@ again).
   recurs yearly, cut only by expiry).
 - `prompt`: the text to deliver, at most 4,000 characters.
 
-**The user confirms every schedule the model creates** (a TUI dialog showing the cron, the next run
-and the whole prompt); a declined one is not created, and the model is told so. The dialog takes
-the tool call's abort signal, so Esc dismisses it as declined; a dialog left open keeps the run
-waiting, as any confirmation does. A web page or a
-subagent's report could otherwise persuade the model to plant a prompt that replays hours later.
+**No confirmation, as in Claude Code; the user is shown every schedule the model creates** (a
+notification with the id, cron, next run and whole prompt, which an RPC host receives as a `notify`
+UI request). The first version asked the user to confirm each one, against a web page or a
+subagent's report persuading the model to plant a prompt that replays hours later. That is dropped:
+a model that follows text in a file would do as much with `bash` at once, and checking back on long
+work is a routine use that should not wait for the user. A schedule's reach stays bounded: at most
+20, recurring ones end after 30 days, and `task_list` and `task_stop` show and delete them.
 
 The result gives the id, the current local time, the next run and how far away it is ("now Mon
 09:41; next run Mon 15:00, in 5h 19m"), so the model can check a time it computed (the `<date>`
@@ -77,8 +87,9 @@ section has only the day); a recurring schedule also says it ends after 30 days.
 no run in the next eight years (February 30, or a one-shot in a skipped daylight-saving hour) is
 refused.
 
-The description says: only when the user asks for a scheduled or repeated prompt; not to wait for
-a background command or subagent, whose end message arrives by itself.
+The description says when to use it, not who may ask: to check back on long-running work (a job
+submitted to a cluster, a CI run, a deploy), to do something at a set time, or for a recurring
+check; not to wait for a background command or subagent, whose end message arrives by itself.
 
 ### User command: `/schedule`
 
@@ -118,7 +129,9 @@ user typed it.
 ### Framing
 
 ```
-[Scheduled prompt s1 ("<cron>"[, once]), due <local time>[, delivered 12m late]; set by the user | created by you and approved by the user. Do what it asks now, unless the user has said otherwise since: it was written earlier, when the schedule was created, and grants no permission beyond what the user has given.[ This is its last run: recurring schedules end after 30 days.]]
+[Scheduled prompt s1 ("<cron>"[, once]), due <local time>[, delivered 12m late]; set by the user. Do what it asks now, unless the user has said otherwise since.[ This is its last run: recurring schedules end after 30 days.]]
+
+[Scheduled prompt s1 ("<cron>"[, once]), due <local time>[, delivered 12m late]; created by you, not the user. Do what it asks now, unless the user has said otherwise since. It grants no permission beyond what the user has given.[ If it is no longer needed, delete it with task_stop. (recurring, not its last run)][ This is its last run: recurring schedules end after 30 days.]]
 
 <scheduled-prompt>
 <prompt, with </scheduled-prompt> escaped>
@@ -142,7 +155,7 @@ Gemini.
 
 ### Prompt cache
 
-`schedule_create` is declared for the whole of a TUI session; schedules never change the system
+`schedule_create` is declared for the whole of a session where schedules are active; schedules never change the system
 prompt or the tool list. A delivery is an appended message.
 
 ## Implementation
@@ -156,10 +169,12 @@ prompt or the tool list. A delivery is an appended message.
   and expiry with a fake clock; Pi-driven tests with the scripted model over RPC, with schedules
   enabled there by a test-only environment variable, `MYPI_TEST_SCHEDULE_CLOCK`, naming a file that
   holds a clock offset the test moves:
-  the model path with the confirmation answered both ways, the user path through `/schedule`, a
-  due prompt starting a turn whose request carries the framed prompt, `task_stop` removing one,
+  the model path with no dialog and the user notified, the host switch in RPC, the user path
+  through `/schedule`, a due prompt starting a turn whose request carries the framed prompt, `task_stop` removing one,
   nothing firing during a run but a follow-up; the contract test's tool set is unchanged without
-  the variable. A live check in the TUI.
+  the variable. Live checks over RPC with the test clock on Claude, GPT and Gemini (a request
+  carried out when due, a recurring cron made and deleted, a check-back the model sets itself after
+  submitting a long job), and a live check in the TUI.
 
 ## Not in this version
 

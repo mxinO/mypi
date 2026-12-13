@@ -237,18 +237,20 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Goals, registered after the boundary handler above so theirs runs second and sees its result.
-	registerGoal(pi, {
-		busy: () => ({
+	const goals = registerGoal(pi, {
+		busy: (since) => ({
 			others: agents.activeCount() + printQueue.length + [...pending.values()].filter((each) => each.tries < MAX_WAKES).length,
 			commands: shells
 				.list()
 				.filter((record) => record.status === "running")
 				.map((record) => name(record.id, record.label)),
+			scheduled: schedules.pending(since),
 		}),
 		child: () => pi.getFlag(CHILD_FLAG) === true,
 	});
-	// Scheduled prompts (the TUI only), listed and deleted here. They never count as busy.
-	const schedules = registerSchedules(pi, { child: () => pi.getFlag(CHILD_FLAG) === true });
+	// Scheduled prompts (the TUI, or RPC with MYPI_SCHEDULES=1), listed and deleted here. They never keep a
+	// one-shot run waiting; the model's own hold an active goal (above).
+	const schedules = registerSchedules(pi, { child: () => pi.getFlag(CHILD_FLAG) === true, changed: () => goals.recheck() });
 	hub.forkMessages = schedules.rewrite;
 
 	const listText = () =>
