@@ -2,12 +2,12 @@
 
 A full-featured [Pi](https://pi.dev) harness made of popular community plugins, narrowed down by
 configuration, resource selection and (only when unavoidable) small patches. Each plugin is held
-to the context Claude Code and Codex spend on the same job: a session's first request is ~3.9k
+to the context Claude Code and Codex spend on the same job: a session's first request is ~3.6k
 tokens, against ~1.3k for Pi alone. Design and rules: [DESIGN.md](DESIGN.md).
 
 | Adds | From | Tools the model sees |
 |---|---|---|
-| Web search and fetch, through an inference hub | `pi-web-access` | `web_search`, `fetch_content`, `get_search_content` |
+| Web search and fetch (like Claude Code's `WebSearch`, `WebFetch`), search through an inference hub | mypi (`extensions/web.ts`) | `web_search`, `web_fetch` |
 | Subagents (like Claude Code's and Codex's: background, same harness, fork, worktree) | mypi (`extensions/tasks.ts`, `agent.ts`) | `agent`, `agent_send`, `task_stop`, `task_list`, `/tasks` |
 | Goals (like Codex's and Claude Code's `/goal`: work across turns until done; waits for background tasks) | mypi (`extensions/goal.ts`) | `/goal`; `update_goal` only while a goal runs |
 | Todo list (whole-list, like Codex and Claude Code) | mypi (`extensions/todo.ts`) | `todo_write` |
@@ -22,7 +22,7 @@ git clone git@github.com:mxinO/mypi.git && mypi/install.sh
 ```
 
 Needs Node >= 22.19, npm >= 12, `pi` on `PATH`, SSH access to GitHub (for `pi-google-workspace`),
-and a `hub` API key in Pi (`~/.pi/agent/auth.json`) for web search.
+and a `hub` API key in Pi (`~/.pi/agent/auth.json`) for web search and `web_fetch`'s answers.
 
 `install.sh` builds a new release under `~/.pi/mypi/releases/`, runs the offline tests in it, then
 points `~/.pi/mypi/current` at it and applies the configuration. Running Pi sessions keep the
@@ -38,8 +38,10 @@ Only the keys in `config/`, never whole files; everything else in those files is
 key had before are recorded in `~/.pi/agent/.mypi/state.json` (for `--uninstall`), and each run
 backs up the files it changes to `~/.pi/agent/.mypi/backups/`.
 
-- `settings.json`: the `mypi` package entry (replacing a standalone `pi-google-workspace` entry).
-- `web-search.json`: search through the hub's OpenAI Responses `web_search`.
+- `settings.json`: the `mypi` package entry (replacing a standalone `pi-google-workspace` or
+  `pi-web-access` entry; do not install `pi-web-access` alongside mypi, its tools clash).
+- `web-search.json`: only for Pi sessions still running an older mypi release that loads
+  `pi-web-access`.
 - `mcp.json`: the `google` server's command, arguments and description (`exposure` only if unset).
 
 Managed values are re-applied on every install: change them in `config/` and reinstall.
@@ -57,10 +59,29 @@ the parent's model and `agent` offers no model choice. Takes effect on the next 
 }
 ```
 
+Web tools need nothing by default. To change them, set `mypi.web` in `~/.pi/agent/settings.json`
+(all optional; a project's `.pi/settings.json` is not read, so a cloned repository cannot choose where
+the key goes):
+
+```json
+"mypi": {
+  "web": {
+    "endpoint": "https://responses.example.com/v1",
+    "model": "gpt-6.2",
+    "answerModel": "gpt-6.2",
+    "authProvider": "hub",
+    "blockedDomains": ["internal.example.com"]
+  }
+}
+```
+
+`endpoint` must speak the OpenAI Responses API with the `web_search` tool; the key of
+`authProvider`'s models in Pi is sent to it. `allowedDomains` / `blockedDomains` limit `web_fetch`.
+
 ## Upgrading a plugin
 
 ```sh
-npm run upgrade -- pi-web-access@0.49.0   # exact version; re-applies patches and runs the tests
+npm run upgrade -- undici@8.13.0   # exact version; re-applies patches and runs the tests
 ```
 
 The contract test (`tests/contract.test.mjs`) lists the exact tools and commands a session gets.

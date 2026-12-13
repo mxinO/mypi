@@ -63,11 +63,12 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~0.8k | ~3.1k | ~3.9k |
+| mypi | ~0.8k | ~2.8k | ~3.6k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
 subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and
-pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`).
+pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`), and
+pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
 The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k.
 
 ### Subagents are mypi's own
@@ -275,11 +276,55 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 - **Tool activation** switches only when a goal starts or ends, never on pause and resume: a change
   of tools costs one prompt-cache miss on most providers.
 
+### Web tools are mypi's own
+
+mypi used one path of `pi-web-access@0.48.0` (a 30k-line bundle with ~40 search providers, a browser
+curator, cookie fetching, video, an MCP server): search through the hub's OpenAI Responses
+`web_search`, and page fetching. Narrowing it would have meant keeping that whole surface loaded and
+re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in `web-core.ts` and
+`web-net.ts`) replaces it with two tools, as Claude Code's `WebSearch` and `WebFetch`.
+
+| | Claude Code | mypi |
+|---|---|---|
+| Search | `WebSearch {query, allowed_domains, blocked_domains}` | `web_search {queries (1-4), allowed_domains, blocked_domains}`: one hub Responses call per query, three at a time; an answer (cut at 8000 characters) and every source, cited first, `utm_source` removed |
+| Fetch | `WebFetch {url, prompt}`: a small model answers the prompt from the page | `web_fetch {url, prompt?}`: with `prompt`, the answer model answers from the page (labelled as derived, not checked); without, the page as markdown, cut at 20000 characters with the whole text in a private temp file |
+
+- **Configuration** is `mypi.web` in the user's global `settings.json` (all optional; never a
+  project's, since a cloned repository must not choose where the key goes): `endpoint` (default the hub),
+  `model` (a hub model id, need not be registered in Pi), `answerModel` (default `model`),
+  `authProvider` (default `hub`; the key is read through Pi's model registry at each call and
+  sent only to `endpoint`), `allowedDomains` / `blockedDomains` for `web_fetch`. A missing key is an
+  error at call time; the tools are always registered. The hub call honours proxy variables (it is
+  the user's own endpoint); page fetches do not.
+- **No internal fetches:** http and https only; no `localhost`, no user names in URLs; every
+  resolved address is checked (private, loopback, link-local, CGNAT, benchmark, multicast and
+  reserved IPv4; IPv6 loopback, unique and link-local, site-local, multicast, and forms carrying an
+  IPv4 address: mapped, compatible, NAT64, 6to4) in the connection's own lookup, so a name that
+  resolves differently later cannot slip through; literal addresses are checked before the request.
+  Redirects are followed by hand (at most 5), each hop checked again. Proxy variables are ignored: a
+  proxy would resolve internal names for us. A deny-list cannot protect internal hosts on public
+  addresses.
+- **Limits:** 30 s per fetch; a search or answer call fails after 60 s without new bytes or 180 s in
+  all; 5 MB per page and 20 MB per PDF, counted after
+  decompression; 100 PDF pages. PDF parsing is synchronous, so the timeout cannot stop it; the caps
+  bound it.
+- **Extraction:** `linkedom` + `@mozilla/readability` + `turndown`, falling back to the whole body
+  (without navigation, headers, footers, forms) when Readability finds too little; images become
+  their alt text; links are made absolute. PDFs through `unpdf`. Images, audio, video and archives are
+  refused with their type.
+- **Answers are data:** the answer model gets the question first and the page between `<page>`
+  delimiters it cannot close, with no tools. Every result is labelled web data, and mypi's own notes
+  (source, cut notice) come before the page, so a page cannot forge them.
+- **Old releases:** Pi processes still running a release that loads `pi-web-access` reread
+  `web-search.json` on every search, so it stays a managed file until those releases are pruned. A
+  standalone `pi-web-access` package entry is superseded like `pi-google-workspace`, since its tools
+  would clash with ours.
+
 ## What is in v1
 
 | Gap | Plugin (pinned) | Narrowing |
 |---|---|---|
-| Web search and fetch | `pi-web-access@0.48.0` (MIT) | Config: search through an inference hub's OpenAI Responses `web_search` (`gpt-6.2`) using the existing `hub` key; `webSearch.allowedProviders: ["openai"]`, so it never falls back to keyless third-party search; `source_check` and its slash commands off. Later: the hub's raw Perplexity search once upstream accepts a full search URL (see "Upstream work"). |
+| Web search and fetch | mypi's `extensions/web.ts` | Search through an inference hub's OpenAI Responses `web_search`; see "Web tools are mypi's own". |
 | Subagents | mypi's `extensions/tasks.ts`, `agent.ts` | See "Subagents are mypi's own". |
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
@@ -295,13 +340,13 @@ mypi writes only Pi's own config locations, never a plugin's private folder else
 
 Plugins read their configuration from Pi's agent directory (`~/.pi/agent`, or `PI_CODING_AGENT_DIR`),
 which also holds the user's sign-ins and models, and some plugins write back to the same files
-(pi-web-access's curator saves `web-search.json`; Pi's `/mcp` saves `enabled`/`exposure`). So `mypi`
+(pi-web-access's curator saved `web-search.json`; Pi's `/mcp` saves `enabled`/`exposure`). So `mypi`
 never owns a whole file. It owns **leaf keys**:
 
 | File | Template | Managed leaves |
 |---|---|---|
 | `settings.json` | `config/settings.json` | the `mypi` entry in `packages` |
-| `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir) | `config/web-search.json` | every leaf in the template |
+| `web-search.json` (resolved like pi-web-access: `PI_CODING_AGENT_DIR`, then `$XDG_CONFIG_HOME/pi`, then the agent dir; kept only for running releases that still load pi-web-access) | `config/web-search.json` | every leaf in the template |
 | `mcp.json` | `config/mcp.json` | `mcpServers.google.command` / `args` / `description`; `exposure` only if absent |
 
 A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-config.mjs`:
@@ -310,9 +355,9 @@ A leaf is a scalar or an array; objects are walked. Rules for `scripts/apply-con
   `${MYPI}` for the installed package path). Change a managed value in `config/`, not by hand.
 - **Prior values are recorded** in `~/.pi/agent/.mypi/state.json` the first time a leaf is taken
   over (value, or "absent"). `--uninstall` restores exactly those, removes the `mypi` package entry
-  and restores package entries `mypi` superseded (the standalone `pi-google-workspace`).
-- **Superseded packages:** a `packages` entry whose resolved directory's `package.json` name is
-  `pi-google-workspace` is removed (and recorded), since `mypi` bundles it.
+  and restores package entries `mypi` superseded.
+- **Superseded packages:** a `packages` entry for `pi-google-workspace` (which `mypi` bundles) or
+  `pi-web-access` (which `mypi` replaced) is removed and recorded.
 - **Safe writes:** `settings.json` is written under the same `proper-lockfile` lock Pi uses; every
   file is written temp-file-then-rename on the symlink's real path, keeping the original mode
   (`mcp.json` stays `0600`). Each run first copies the files it will change to
@@ -346,8 +391,6 @@ would break them. So `install.sh` (also the update command, after `git pull`):
 `npm run upgrade -- <pkg>@<version>`: bump the exact pin, refresh `package-lock.json`, re-apply
 patches (a patch that no longer applies fails the run), run the tests, commit. Then `install.sh`.
 
-Patch stability differs by plugin: `pi-web-access` ships its `.ts` sources; if it ever needs a
-patch, the manifest points at `index.ts` and the patch edits source, not `dist`.
 
 ## RPC hosts
 
@@ -364,13 +407,13 @@ they get `mypi` like interactive `pi`. Later, a worker can be isolated with
   `PI_CODING_AGENT_DIR` holding the managed configs and a fixed environment; a test-only extension
   reports the registered tools and commands, which must equal the expected sets exactly. An
   upstream that adds a tool or command fails until we decide to keep or drop it.
+- **Web (unit, with a local server):** address ranges, URL checks, redirects re-checked, domain
+  lists, byte caps, timeouts, Responses JSON and stream parsing, key scrubbing, extraction.
 - **Live (`MYPI_LIVE=1`, needs the user's `auth.json`/`models.json`, linked not copied):** one web
-  search, one todo update, a blocked forced `rm`, background commands and subagents (see their
+  search, web fetches (an answer, a cut page and its file, a refused local address), one todo update, a blocked forced `rm`, background commands and subagents (see their
   sections), each asserting the observable effect (a fresh source URL, todo state, a command's
   output file and notification, the child's answer).
 
-## Upstream work (optional, removes config or patches later)
+## Later
 
-- `pi-web-access`: accept a full Perplexity search URL (`perplexitySearchUrl`) and never send the
-  Perplexity key to `api.perplexity.ai` when only that URL is set. Then the hub's raw Perplexity
-  search becomes the primary search and GPT search the fallback.
+- The hub's raw Perplexity search as a second `web_search` backend, once its contract is checked.

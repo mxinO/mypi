@@ -40,12 +40,12 @@ class Moved extends Error {
  * The output is for this run, so it is left to the system's temporary-file cleanup. The shared
  * parent must be our own directory (not a symlink) and is kept readable by us alone, or output could leak.
  */
-function outputDir(ctx: ExtensionContext): string {
+export function outputDir(ctx: ExtensionContext): string {
 	const base = join(tmpdir(), `mypi-${userInfo().uid}`);
 	mkdirSync(base, { recursive: true, mode: 0o700 });
 	const info = lstatSync(base);
 	if (!info.isDirectory() || info.uid !== userInfo().uid) {
-		throw new Error(`${base} is not a directory of this user, so background output cannot go there. Do not change or remove it; tell the user.`);
+		throw new Error(`${base} is not a directory of this user, so mypi's output files cannot go there. Do not change or remove it; tell the user.`);
 	}
 	// Ours, but made with a looser mode (as earlier versions did): only we can replace it, so tighten it.
 	if (info.mode & 0o077) chmodSync(base, 0o700);

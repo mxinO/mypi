@@ -20,7 +20,12 @@ export function agentDirFor(env) {
 	return env.PI_CODING_AGENT_DIR ? resolve(env.PI_CODING_AGENT_DIR) : join(homedir(), ".pi", "agent");
 }
 
-/** Where pi-web-access 0.48.0 reads web-search.json (its utils.ts getWebSearchConfigDir). */
+/**
+ * Where pi-web-access 0.48.0 reads web-search.json (its utils.ts getWebSearchConfigDir). mypi no
+ * longer loads pi-web-access (extensions/web.ts replaced it), but Pi processes still running an older
+ * release reread this file on every search; without it they would fall back to keyless third-party
+ * search. So it stays managed until those releases are gone.
+ */
 export function webSearchPathFor(env, home = homedir()) {
 	if (env.PI_CODING_AGENT_DIR) return join(resolve(env.PI_CODING_AGENT_DIR), "web-search.json");
 	const legacy = join(home, ".pi", "web-search.json");
@@ -93,9 +98,12 @@ const formatJson = (value, previousText) =>
  * The packages whose resources mypi's manifest loads, by dependency key and by their own
  * `package.json` name. A standalone `settings.json` entry for one of them is superseded by mypi's.
  */
+const REPLACED_PACKAGES = ["pi-web-access"];
+
 export function bundledPackageNames(repoDir) {
 	const pkg = JSON.parse(readFileSync(join(repoDir, "package.json"), "utf8"));
-	const names = new Set();
+	// Packages mypi replaced with its own extensions: a standalone entry would clash on tool names.
+	const names = new Set(REPLACED_PACKAGES);
 	for (const entry of Object.values(pkg.pi ?? {}).flat()) {
 		const match = typeof entry === "string" && entry.match(/^\.\/node_modules\/(@[^/]+\/[^/]+|[^/]+)\//);
 		if (!match) continue;
