@@ -47,7 +47,9 @@ Design and rules: [DESIGN.md](DESIGN.md).
 | Todo list, whole-list like Codex and Claude Code | `todo_write` |
 | Background shell commands, like Claude Code's: notified when they end | `bash` gains `run_in_background` |
 | Interactive commands, like Codex's: prompts, logins, REPLs in a terminal (Linux); you type secrets with `/tasks send` | `bash` gains `tty`; `task_send` |
-| Guard against forced `rm`, like Codex, plus one rule on irreversible actions | none (checks every `bash` command) |
+| Guard against forced `rm`, like Codex, plus rules on irreversible actions and git | none (checks every `bash` command) |
+| Read before edit, like Claude Code: `edit` and `write` refuse a file not read, or changed since | none (checks `edit` and `write`) |
+| Today's date, a note after Esc, and your login shell's functions (`conda`, `module`) in commands, like Codex | none |
 
 ## Install, update, remove
 

@@ -174,6 +174,34 @@ even in their most permissive modes, keep two layers, and `extensions/command-gu
 Both texts were reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini. The unit
 tests port Codex's cases; the live test checks the block on Gemini, Claude and GPT.
 
+A second rule (~55 tokens) carries the git manners both references state: commit, amend, branch or
+push only when asked; leave changes the agent did not make; keep git config and hooks. It is
+guidance only: nothing blocks a commit.
+
+### What Claude Code and Codex tell the model and Pi does not
+
+Four small gaps, each closed as the references close it:
+
+- **Today's date** (`extensions/context.ts`, ~15 tokens): Pi's prompt has none, so "the current
+  year" in `web_search`'s description had nothing to refer to. It is a system-prompt section
+  (`<date>`), which Pi re-sends as a small patch when the day changes rather than a new prompt.
+- **An interrupt note** (`extensions/context.ts`): Pi drops a reply cut off by Esc from the model's
+  context and says nothing, so the model cannot tell an interrupt from a finished turn. After Esc in
+  the TUI, a hidden message (~60 tokens), modelled on Codex's `<turn_aborted>`, waits for the next
+  request; it starts no run. Only the TUI: elsewhere an abort is a host's, a parent's
+  `agent_send` interrupt or Pi's shutdown, as for goals.
+- **Read before edit** (`extensions/file-guard.ts`, no tokens until it blocks): Claude Code's
+  check. `edit` and `write` refuse an existing file not read in this session, or changed after the
+  model last read or wrote it (device, inode, size and modification time, as Pi's own
+  `getFileRevision`), so an edit from a stale view does not undo someone else's change. A new file
+  needs no read. Each session keeps its own record, so a file a subagent changed is read again.
+- **Shell functions** (`extensions/shell-snapshot.ts`): Pi runs `bash -c`, which reads no startup
+  file, so `conda activate` or `module load` fail. Like Codex's shell snapshot, the functions of
+  the user's interactive login shell are captured once per process in the background (10 s limit,
+  stdin closed, own process group), checked to load cleanly, and loaded before each command of
+  mypi's `bash`. Only functions: exports already reach commands, and aliases would change what a
+  command means (`rm -i`). Only bash. Subagents keep Pi's plain bash.
+
 ### Background commands are mypi's own
 
 pi-background-tasks sent its notification once (lost on Esc, `clear_queue` or the end of a run;
@@ -305,6 +333,7 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
+| Date, interrupt note, read before edit, shell functions | mypi's `extensions/context.ts`, `file-guard.ts`, `shell-snapshot.ts` | See "What Claude Code and Codex tell the model and Pi does not". |
 
 Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1; the offline tests pass on 1.10.0.
 
