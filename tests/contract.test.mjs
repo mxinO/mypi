@@ -17,10 +17,11 @@ const ACTIVE_TOOLS = [
 	"agent", "agent_send", "task_list", "task_send", "task_stop",
 	// extensions/todo.ts
 	"todo_write",
+	// extensions/goal.ts: on even without a goal, so the tool list never changes (prompt cache)
+	"goal_update",
 ];
 const INACTIVE_TOOLS = [
 	"find", "grep", "ls", "powershell",
-	"goal_update", // extensions/goal.ts: active only while a goal runs
 ];
 const COMMANDS = [
 	"tasks", // extensions/tasks.ts
