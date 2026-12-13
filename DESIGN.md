@@ -40,7 +40,7 @@ Measured on the first request of a session (characters / 4):
 |---|---|---|---|
 | Pi alone | ~600 | ~700 | ~1.3k |
 | mypi v0, plugins as shipped (incl. pi-subagents, pi-background-tasks) | ~2.1k | ~5.0k | ~7.1k |
-| mypi | ~0.8k | ~3.5k | ~4.3k |
+| mypi | ~0.8k | ~3.4k | ~4.2k |
 
 Trimmed against Claude Code and Codex: `source_check` (neither has it), the todo plugin and the
 subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), and

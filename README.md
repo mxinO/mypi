@@ -2,16 +2,15 @@
 
 **Pi, as a full coding harness.** [Pi](https://pi.dev) is a fine minimal agent: four tools
 (`read`, `bash`, `edit`, `write`) and an extension API. What it lacks is what Claude Code and Codex
-give their models: web search, subagents, background and interactive commands, goals, scheduled prompts and a todo
-list. mypi adds
-them, as one Pi package.
+give their models: web search, subagents, background and interactive commands, goals, scheduled
+prompts and a todo list. mypi adds them, as one Pi package.
 
 ## Why another one
 
 Pi's popular plugins fill these gaps, but they were hard to rely on with today's models:
 
 - **They cost context.** With them, a session's first request was ~7.1k tokens. With mypi it is
-  ~4.3k (Pi alone: ~1.3k).
+  ~4.2k (Pi alone: ~1.3k).
 - **They work differently from what models are trained on.** Pi's todo plugins edit items by id.
   Codex, Claude Code and DeepSeek Harness send the whole list every time, which models know and
   which cannot drift.
@@ -30,7 +29,12 @@ Pi's popular plugins fill these gaps, but they were hard to rely on with today's
   it may make the agent less careful.
 - **Tested for effects.** Tests check what actually changed (a file, a task's output, a goal's
   state), not that a call returned. A contract test pins the exact tools and commands a session
-  gets, and `npm run test:pi` checks a new Pi version before you upgrade.
+  gets, and `npm run test:pi` checks a new Pi version before you upgrade. The live suite passes on
+  Claude, GPT and Gemini models.
+- **Keeps the prompt cache.** The system prompt and tool list stay the same for the whole session,
+  and what changes (a new day, a goal, a scheduled prompt, a note after Esc) is appended as a
+  message. Pi rebuilds the request head on a prompt or tool change for most models, which would
+  re-read the whole conversation uncached.
 - **Small and self-contained.** Only mypi's own code and five pinned libraries, no copy of Pi, and
   nothing in your config but its package entry. It bundles no outside plugin; install others
   (Google Workspace, for example) as separate Pi packages.
@@ -46,7 +50,7 @@ Design and rules: [DESIGN.md](DESIGN.md).
 | Goals, like Codex's and Claude Code's `/goal`: work across turns until done | `/goal`; `goal_update` |
 | Scheduled prompts, like Claude Code's cron tools: once or recurring, in the TUI; you confirm each one the model makes | `/schedule`; `schedule_create`; listed and deleted with `task_list`, `task_stop`, `/tasks` |
 | Todo list, whole-list like Codex and Claude Code | `todo_write` |
-| Background shell commands, like Claude Code's: notified when they end | `bash` gains `run_in_background` |
+| Background shell commands, like Claude Code's: notified when they end; a foreground command still running after 2 minutes moves to the background | `bash` gains `run_in_background` |
 | Interactive commands, like Codex's: prompts, logins, REPLs in a terminal (Linux); you type secrets with `/tasks send` | `bash` gains `tty`; `task_send` |
 | Guard against forced `rm`, like Codex, plus rules on irreversible actions and git | none (checks every `bash` command) |
 | Read before edit, like Claude Code: `edit` and `write` refuse a file not read, or changed since | none (checks `edit` and `write`) |
@@ -126,8 +130,9 @@ Then commit, tag a release, and update.
 npm test            # manifest, unit tests, and an offline Pi session (contract)
 npm run check       # type check against the Pi on PATH
 npm run test:pi -- 1.11.0 [--live]   # all of the above on another Pi, before upgrading to it
-npm run test:live   # real web search, todo, guard, background commands and subagents (uses your model;
-                    # MYPI_LIVE_MODEL=<id> picks another model of the same provider)
+npm run test:live   # real web search, todo, guards, background and interactive commands, subagents,
+                    # goals and scheduled prompts (uses your model; MYPI_LIVE_MODEL=<id> picks another
+                    # model of the same provider, MYPI_LIVE_SECOND_MODEL=<id> adds the subagent-model check)
 ```
 
 ## Notes
