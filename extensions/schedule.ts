@@ -50,6 +50,8 @@ export interface ScheduleHost {
 
 /** What tasks.ts needs: the schedules to list, and deletion for task_stop and `/tasks stop`. */
 export interface ScheduleList {
+	/** Messages with cancelled deliveries replaced, as requests carry them (for a forked subagent's seed). */
+	rewrite(messages: any[]): any[];
 	list(): ScheduleRecord[];
 	/** Deletes one: a message for the caller, or undefined when there is no schedule by that id. */
 	remove(id: string): string | undefined;
@@ -199,13 +201,14 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		schedules.owner = startCtx.sessionManager.getSessionId();
 		sent.clear();
 		cancelled.clear();
-		// Session-level records, kept only if this session made them: a fork does not adopt them.
+		// Session-level records, kept only if this session made them: a fork does not adopt them. A
+		// cancellation is kept whoever made it: it describes a message a fork copies with the transcript.
 		const saved: ScheduleRecord[] = [];
 		if (!child) {
 			for (const entry of startCtx.sessionManager.getEntries() as any[]) {
-				if (entry.type !== "custom" || entry.data?.owner !== schedules.owner) continue;
-				if (entry.customType === SCHEDULE_KIND) saved.push(entry.data);
-				if (entry.customType === CANCEL_KIND) cancelled.add(`${entry.data.id}:${entry.data.due}`);
+				if (entry.type !== "custom") continue;
+				if (entry.customType === CANCEL_KIND) cancelled.add(`${entry.data?.id}:${entry.data?.due}`);
+				if (entry.customType === SCHEDULE_KIND && entry.data?.owner === schedules.owner) saved.push(entry.data);
 			}
 		}
 		for (const notice of schedules.restore(saved, active)) notify(notice, "warning");
@@ -251,18 +254,25 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	// Pi is still compacting while session_compact runs; check once it is done.
 	pi.on("session_compact", () => void setTimeout(tick, 0));
 	pi.on("session_compact_failed", () => tick());
-	pi.on("context", (event) => {
-		if (!cancelled.size) return;
+	// Accepted limits: the TUI still shows a drained leftover with its text, and a compaction summarizes
+	// the stored messages, so its summary may restate a cancelled prompt.
+	const rewrite = (messages: any[]) => {
+		if (!cancelled.size) return messages;
 		let changed = false;
-		const messages = event.messages.map((message: any) => {
+		const rewritten = messages.map((message: any) => {
 			if (message.role !== "custom" || message.customType !== SCHEDULED_PROMPT_KIND || !cancelled.has(`${message.details?.id}:${message.details?.due}`)) return message;
 			changed = true;
 			return { ...message, content: scheduleTexts.cancelled(message.details.id) };
 		});
-		return changed ? { messages } : undefined;
+		return changed ? rewritten : messages;
+	};
+	pi.on("context", (event) => {
+		const messages = rewrite(event.messages);
+		return messages !== event.messages ? { messages } : undefined;
 	});
 
 	return {
+		rewrite,
 		list: () => schedules.list(),
 		remove(id) {
 			if (!schedules.get(id)) return undefined;

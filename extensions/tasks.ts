@@ -249,6 +249,7 @@ export default function (pi: ExtensionAPI) {
 	});
 	// Scheduled prompts (the TUI only), listed and deleted here. They never count as busy.
 	const schedules = registerSchedules(pi, { child: () => pi.getFlag(CHILD_FLAG) === true });
+	hub.forkMessages = schedules.rewrite;
 
 	const listText = () =>
 		[

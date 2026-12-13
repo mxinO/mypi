@@ -176,6 +176,9 @@ test("a follow-up an abort leaves queued is not acted on: it is replaced by a ca
 		},
 		() => ({ text: "hello" }),
 		() => ({ text: "ok" }),
+		() => ({ tool: "agent", args: { description: "forked check", prompt: "FORK_TASK: reply ok.", fork: true } }),
+		// Then the parent's and the forked child's requests, in either order.
+		...Array.from({ length: 6 }, () => () => ({ text: "ok" })),
 	]);
 	h = start(model);
 	const { pi } = h;
@@ -202,6 +205,18 @@ test("a follow-up an abort leaves queued is not acted on: it is replaced by a ca
 	// Pi drains the leftover follow-up at the end of the next run.
 	assert.equal(model.requests.length, 3);
 	assert.ok(sentText.at(-1).includes(scheduleTexts.cancelled("s1")), "the drained follow-up is the cancelled line");
+
+	// A forked subagent starts from the conversation as requests show it.
+	await pi.prompt("fork", 60_000);
+	const child = () => model.requests.find((request) => JSON.stringify(request.messages.at(-1)).includes("FORK_TASK"));
+	const deadline = Date.now() + 60_000;
+	while (!child()) {
+		if (Date.now() > deadline) throw new Error(`the forked child sent no request; stderr: ${pi.stderr().slice(-2000)}`);
+		await new Promise((done) => setTimeout(done, 100));
+	}
+	const seed = JSON.stringify(child().messages);
+	assert.ok(seed.includes(scheduleTexts.cancelled("s1")), "the child's conversation has the cancelled line");
+	assert.ok(!seed.includes("Check the deploy"), "and not the cancelled prompt");
 });
 
 test("reopening a session: a passed one-shot is reported and removed, a recurring one skips ahead, nothing runs", async () => {
