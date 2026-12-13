@@ -236,7 +236,7 @@ test("an end that comes before the start result's read begins is held for it", a
 test("a start result with no output says how long it waited", async () => {
 	const h = harness();
 	h.startTty();
-	assert.equal(await h.shells.read("b1", { fresh: false, seconds: 1, first: true }), "[b1 is still running.] It printed nothing in its first 1 second.");
+	assert.equal(await h.shells.read("b1", { fresh: false, seconds: 1, first: true }), "[b1 is still running.] It printed nothing in its first 1 second: it may still be starting. Wait once with empty text and a longer wait_seconds before typing.");
 	await h.shells.exit("b1", { aborted: true });
 });
 

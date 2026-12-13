@@ -245,8 +245,9 @@ Text the agent sends is in the transcript and goes to the model provider. So:
   password prompt) the typed text is in no output. At a prompt that echoes (a one-time code), the
   echo of the user's line is left out of the output file as well as the results, since the agent
   may read the file; the agent's own sends stay in the file. Prompt libraries (the one `gh` uses,
-  inquirer) redraw the answered line, so a user's line of 4 or more characters is also removed
-  wherever it shows up later in the command's output; a shorter one ("y") only from its own echo. A user send does not wake the agent; the command's end does.
+  inquirer) redraw the answered line, so a user's line of 4 or more characters is also replaced by
+  `[typed by the user]` wherever it shows up later in the command's output (a visible mark, so the
+  output around it still reads right); a shorter one ("y") is only left out of its own echo. A user send does not wake the agent; the command's end does.
 - A program that turns echo off keeps it off: what the user or agent types there is not in the
   output.
 - `/tasks send` works in the TUI and over RPC, where Pi runs `/name` commands even while the agent

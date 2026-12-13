@@ -11,8 +11,10 @@ export const RESULT_CHARS = 8 * 1024;
 const UNREAD_KEEP = 32 * 1024;
 /** The most text one send may type. A pipe takes up to 4096 bytes in one piece, or nothing. */
 export const SEND_BYTES = 4096;
-/** A line the user types is removed wherever it shows up once it is at least this long. */
+/** A line the user types is replaced wherever it shows up once it is at least this long. */
 const SECRET_MIN = 4;
+/** What replaces a line the user typed, so output around it still reads right. */
+export const TYPED_MARK = "[typed by the user]";
 
 const ESC = "\x1b";
 const CARRY_MAX = 4096;
@@ -218,8 +220,8 @@ export type WaitEnd = "quiet" | "ended" | "timeout" | "aborted";
 /**
  * A `tty` command's terminal: cleans its output into the log (`sink`) and keeps what no result has
  * shown yet. Typed text that the terminal echoes is left out of results. A line the user types may be
- * a secret: its echo is left out of the log too (the model may read the log), and so is the line
- * wherever it shows up later, since prompt libraries redraw the answered line.
+ * a secret: its echo is left out of the log too (the model may read the log), and the line is
+ * replaced by TYPED_MARK wherever it shows up later, since prompt libraries redraw the answered line.
  */
 export class Term {
 	readonly cleaner = new LineCleaner();
@@ -236,8 +238,9 @@ export class Term {
 	private echo?: { at: number; text: string };
 	/** The rest of a secret's echo, still to be left out of the log. */
 	private hidden = "";
-	/** Lines the user typed, removed from everything later logged or shown. */
+	/** Lines the user typed, replaced in everything later logged or shown. */
 	private readonly secrets: string[] = [];
+	private secretPattern?: RegExp;
 	/** The unread output as last seen, and when it last changed. */
 	private seen = "";
 	private changes = 0;
@@ -266,7 +269,12 @@ export class Term {
 		const line = secret ? echo.split("\n")[0] : "";
 		this.hidden = line;
 		// A very short line ("y") would also cut ordinary output; its plain echo is still removed.
-		if (line.length >= SECRET_MIN) this.secrets.push(line);
+		if (line.length >= SECRET_MIN && !this.secrets.includes(line)) {
+			this.secrets.push(line);
+			// Longest first, in one pass, so the mark is never matched again.
+			const parts = [...this.secrets].sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+			this.secretPattern = new RegExp(parts.join("|"), "g");
+		}
 	}
 
 	/** Takes the unread output, which then counts as read: call only when it goes to the model. */
@@ -332,13 +340,14 @@ export class Term {
 
 	/** The unread output, the current line included, without the echo of typed text. */
 	private unread(): string {
-		const view = this.text.slice(this.mark - this.base) + this.cleaner.pending();
-		if (!this.echo) return this.redact(view);
+		// The logged text was redacted when it was committed; only the unfinished line is not yet.
+		const view = this.text.slice(this.mark - this.base) + this.redact(this.cleaner.pending());
+		if (!this.echo) return view;
 		const at = Math.max(0, this.echo.at - this.mark);
 		const after = view.slice(at);
 		let same = 0;
 		while (same < after.length && same < this.echo.text.length && after[same] === this.echo.text[same]) same++;
-		return this.redact(view.slice(0, at) + after.slice(same));
+		return view.slice(0, at) + after.slice(same);
 	}
 
 	private commit(out: string) {
@@ -357,8 +366,7 @@ export class Term {
 	}
 
 	private redact(text: string): string {
-		for (const secret of this.secrets) text = text.split(secret).join("");
-		return text;
+		return this.secretPattern ? text.replace(this.secretPattern, () => TYPED_MARK) : text;
 	}
 
 	private trim() {

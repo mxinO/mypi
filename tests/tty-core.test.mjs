@@ -124,7 +124,7 @@ test("a secret's echo is left out of the log too, even when it comes in pieces",
 	assert.equal(t.log, "Code: \nWelcome\n-oops\n");
 });
 
-test("a line the user typed is removed wherever it shows up later: a redraw, or after other output", () => {
+test("a line the user typed is replaced wherever it shows up later: a redraw, or after other output", () => {
 	for (const output of ["\x1b[0G\x1b[2K? Code: 424242\r\nok\r\n", "\r\x1b[K? Code: 424242\r\nok\r\n", "checking...\r\n424242\r\nok\r\n"]) {
 		const t = term();
 		t.term.push("? Code: ");
@@ -135,6 +135,14 @@ test("a line the user typed is removed wherever it shows up later: a redraw, or 
 		assert.doesNotMatch(t.log, /424242/, JSON.stringify(output));
 		assert.doesNotMatch(shown, /424242/, JSON.stringify(output));
 		assert.match(shown, /ok\n$/);
+	}
+	// What is around the line still reads right, and the mark itself is not replaced again.
+	for (const [line, expected] of [["main", "Switched to branch '[typed by the user]'"], ["user", "hello [typed by the user]"]]) {
+		const r = term();
+		r.term.typed(`${line}\n`, true);
+		r.term.push(`${line}\r\n${expected.replace("[typed by the user]", line)}\r\n`);
+		r.term.take();
+		assert.equal(r.log, `\n${expected}\n`);
 	}
 	// A very short line is not removed from other output, only from its own echo.
 	const t = term();
