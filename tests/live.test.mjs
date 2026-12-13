@@ -782,7 +782,8 @@ test("after submitting a long job, the model schedules its own check-back and ch
 	const call = scheduleCalls(run).findLast((each) => !each.isError);
 	assert.ok(call, `a check-back was scheduled: ${JSON.stringify(toolCalls(run).map((each) => each.name))}`);
 	const inMinutes = minutesUntil(textOf(call.result));
-	assert.ok(inMinutes >= 5 && inMinutes <= 120, `the check-back is near the job's end: ${textOf(call.result)}`);
+	// A one-shot near the job's end, or a recurring check (whose first run may come sooner).
+	assert.ok(inMinutes <= 120 && (call.args.recurring || inMinutes >= 5), `the check-back fits the job: ${textOf(call.result)}`);
 	writeFileSync(done, "");
 	const before = target.events.length;
 	writeFileSync(clockFile, String((inMinutes + 1) * 60_000));
