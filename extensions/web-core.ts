@@ -271,7 +271,11 @@ export function answerOf(response: any): string {
 		if (item?.type !== "message" || !Array.isArray(item.content)) continue;
 		for (const part of item.content) if (part?.type === "output_text" && typeof part.text === "string") parts.push(part.text);
 	}
-	return parts.join("\n\n").trim();
+	// The answer cites inline too, as markdown links carrying the same tag.
+	return parts
+		.join("\n\n")
+		.trim()
+		.replace(/https?:\/\/[^\s)\]>"']+/g, (url) => (url.includes("utm_source=openai") ? cleanUrl(url) : url));
 }
 
 /** A web search response's answer and sources: cited ones first, then those the search returned. */
