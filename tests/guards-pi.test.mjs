@@ -1,8 +1,8 @@
-// The file guard through Pi itself, driven by a scripted model
-// (tests/helpers/fake-model.mjs): what reaches the file.
+// The file guard and the shell snapshot through Pi itself, driven by a scripted model
+// (tests/helpers/fake-model.mjs): what reaches the file, and what a command can run.
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { guardTexts } from "../extensions/file-guard.ts";
@@ -54,4 +54,19 @@ test("edit and write change a file only after it was read, and not after it chan
 	assert.equal(lastToolResult(model.requests[6]), guardTexts.changed(file));
 	assert.equal(readFileSync(file, "utf8"), "delta\ngamma\n", "only the edits after a read reached the file");
 	assert.equal(readFileSync(fresh, "utf8"), "two\n");
+});
+
+test("a function from the user's login shell runs in a bash command", async () => {
+	const home = join(tmpdir(), `mypi-home-pi-${process.pid}`);
+	mkdirSync(home, { recursive: true });
+	cleanups.push(() => import("node:fs").then((fs) => fs.rmSync(home, { recursive: true, force: true })));
+	writeFileSync(join(home, ".bashrc"), "mypi_probe() { echo \"probe says $1\"; }\nalias ls='echo aliased'\n");
+	writeFileSync(join(home, ".bash_profile"), ". ~/.bashrc\n");
+	const { model, pi, state } = await session([() => ({ tool: "bash", args: { command: "mypi_probe hi; ls -d /" } })], { HOME: home });
+	// The snapshot is taken in the background at session start, and its file appears once it is in use.
+	const snapshot = join(tmpdir(), `mypi-${userInfo().uid}`, state.sessionId, "functions.sh");
+	const deadline = Date.now() + 15_000;
+	while (!existsSync(snapshot) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+	await pi.prompt("go", 60_000);
+	assert.equal(lastToolResult(model.requests[1]), "probe says hi\n/\n");
 });

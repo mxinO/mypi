@@ -14,6 +14,7 @@ import { createBashToolDefinition, createLocalBashOperations, getShellConfig } f
 import { Type } from "typebox";
 import { cliPath } from "./agent-helpers.ts";
 import { BASH_NOTE, type Exit, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
+import { snapshotFunctions, withFunctions } from "./shell-snapshot.ts";
 import { prepareTty, type TtyRun, ttyUnavailable } from "./tty.ts";
 
 /** Output a foreground command keeps in memory, so a moved command's file starts with it. */
@@ -74,12 +75,22 @@ const text = (line: string) => ({ content: [{ type: "text" as const, text: line 
  * are readable only then), and not in subagents.
  */
 export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string) {
-	return () => {
+	// The line that loads the user's shell functions, once captured. Taken once per process, in the
+	// background: commands that run before it is ready run without it.
+	let functions: string | undefined;
+	let snapshot: Promise<void> | undefined;
+	return (ctx: ExtensionContext) => {
 		const settings = pi.getSettings() as { shellPath?: string; shellCommandPrefix?: string };
 		const shellPath = settings.shellPath ? cliPath(settings.shellPath) : undefined;
-		const commandPrefix = settings.shellCommandPrefix;
 		const local = createLocalBashOperations({ shellPath });
-		const base = createBashToolDefinition(process.cwd(), { shellPath, commandPrefix });
+		const base = createBashToolDefinition(process.cwd(), { shellPath, commandPrefix: settings.shellCommandPrefix });
+		// A failed capture (or an unusable output directory) leaves commands as Pi runs them.
+		snapshot ??= Promise.resolve()
+			.then(() => snapshotFunctions(getShellConfig(shellPath).shell, join(outputDir(ctx), "functions.sh")))
+			.then(
+				(load) => void (functions = load),
+				() => undefined,
+			);
 
 		pi.registerTool({
 			...base,
@@ -198,6 +209,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					});
 				};
 
+				const commandPrefix = withFunctions(functions, settings.shellCommandPrefix);
 				const definition = createBashToolDefinition(ctx.cwd, { shellPath, commandPrefix, operations });
 				const startedText = async ({ id, file }: { id: string; file: string }) => {
 					if (!tty) return text(`Started background command ${id}; its output is written to ${file}, and a message reports when it ends.`);
