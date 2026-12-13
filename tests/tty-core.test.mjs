@@ -56,11 +56,16 @@ test("typed text: Enter is \\r, and the expected echo applies backspaces and sto
 	assert.equal(echoOf("ls\x03more"), "ls");
 });
 
-test("a written-out control escape becomes the control character; other escapes stay", () => {
+test("text of written-out control keys becomes the keys; escapes inside other text stay", () => {
 	assert.equal(controlsOf("\\u0003"), "\x03");
-	assert.equal(controlsOf("a\\u001b[Ab\\u007F"), "a\x1b[Ab\x7f");
+	assert.equal(controlsOf("\\u0003\\u0004"), "\x03\x04");
 	assert.equal(controlsOf("\x03"), "\x03");
 	assert.equal(controlsOf("print('\\u0041')"), "print('\\u0041')");
+	assert.equal(controlsOf("\\u001b[A\\u001bOB\n"), "\x1b[A\x1bOB\n");
+	// Escapes inside other text are meant literally: code typed into a REPL.
+	for (const code of ["console.log(JSON.parse('{\"m\":\"a\\u000ab\"}'))\n", 'x = "\\u0004"\n', "printf '\\\\u0003'\n", "a\\u0003"]) {
+		assert.equal(controlsOf(code), code);
+	}
 });
 
 test("the guard reads the unfinished input and the new text as one script", () => {

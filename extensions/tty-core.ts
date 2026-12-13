@@ -158,13 +158,18 @@ function escapeEnd(text: string, start: number): number {
 /** What a terminal sends for typed text: Enter is `\r`. */
 export const keysOf = (text: string) => text.replace(/\r?\n/g, "\r");
 
+const CONTROL_ESCAPE = /\\u00([01][0-9a-fA-F]|7[fF])/g;
+/** Text that is only keys: control escapes, each maybe with a key's tail (`[A`, `OB`), then maybe Enter. */
+const ONLY_KEYS = /^(?:\\u00(?:[01][0-9a-fA-F]|7[fF])(?:\[[0-9;]*[A-Za-z~]|O[A-Za-z])?)+\n?$/;
+
 /**
- * The model's text with a written-out control escape (`\u0003`, `\u001b`) turned into the character.
- * Some models cannot emit a control character in a tool call and write the escape instead, as the
- * description spells it; text that means the escape literally is rare in typed input.
+ * The model's text with written-out control escapes (`\u0003`, `\u001b[A`) turned into the keys, when
+ * the text is nothing but keys. Some models cannot emit a control character in a tool call and write
+ * the escape instead, as the description spells it. An escape inside other text (a string in code
+ * typed into a REPL) is meant literally and stays.
  */
 export const controlsOf = (text: string) =>
-	text.replace(/\\u00([01][0-9a-fA-F]|7[fF])/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+	ONLY_KEYS.test(text) ? text.replace(CONTROL_ESCAPE, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))) : text;
 
 /**
  * The echo a terminal shows for typed text, as the cleaner writes it: Enter ends a line and
