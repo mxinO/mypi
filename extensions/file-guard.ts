@@ -12,7 +12,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-const UNICODE_SPACES = /[  -   　﻿]/g;
+const UNICODE_SPACES = /[  -   　]/g;
 
 /**
  * A tool's path as Pi's tools resolve it (path-utils' resolveToCwd, which Pi does not export): a
@@ -59,6 +59,15 @@ export class FileVersions {
 		if (current) this.seen.set(current.key, current.version);
 	}
 
+	/**
+	 * Records a read that started at version `start`: if the file changed while it ran, the start is
+	 * kept, so the next edit is refused as changed (or as not read, if the file did not exist yet).
+	 */
+	sawRead(path: string, start: string | undefined): void {
+		const current = versionOf(path);
+		if (current && start !== undefined) this.seen.set(current.key, start);
+	}
+
 	/** Why `tool` may not change `path` now, or undefined when it may (a new file needs no read). */
 	check(path: string, tool: "edit" | "write"): string | undefined {
 		const current = versionOf(path);
@@ -76,16 +85,26 @@ export default function (pi: ExtensionAPI) {
 	const versions = new FileVersions();
 	const pathOf = (input: Record<string, unknown>, cwd: string) => (typeof input.path === "string" ? resolveToolPath(input.path, cwd) : undefined);
 
+	// A read's version is taken before it runs: a change while it ran (a sibling bash call, another
+	// agent) is one the model did not see, so the next edit must be refused.
+	const before = new Map<string, string | undefined>();
+
 	pi.on("tool_call", (event, ctx) => {
-		if (event.toolName !== "edit" && event.toolName !== "write") return;
 		const path = pathOf(event.input as Record<string, unknown>, ctx.cwd);
-		const reason = path && versions.check(path, event.toolName);
+		if (!path) return;
+		if (event.toolName === "read") before.set(event.toolCallId, versionOf(path)?.version);
+		if (event.toolName !== "edit" && event.toolName !== "write") return;
+		const reason = versions.check(path, event.toolName);
 		if (reason) return { block: true, reason };
 	});
 
 	pi.on("tool_result", (event, ctx) => {
+		const start = before.get(event.toolCallId);
+		before.delete(event.toolCallId);
 		if (event.isError || !TOOLS.has(event.toolName)) return;
 		const path = pathOf(event.input, ctx.cwd);
-		if (path) versions.saw(path);
+		if (!path) return;
+		if (event.toolName === "read") versions.sawRead(path, start);
+		else versions.saw(path);
 	});
 }

@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, test } from "node:test";
-import { FileVersions, guardTexts, resolveToolPath } from "../extensions/file-guard.ts";
+import { FileVersions, guardTexts, resolveToolPath, versionOf } from "../extensions/file-guard.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "mypi-guard-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -74,4 +74,22 @@ test("each FileVersions is its own session", () => {
 	const one = new FileVersions();
 	one.saw(file);
 	assert.equal(new FileVersions().check(file, "edit"), guardTexts.notRead(file, "edit"));
+});
+
+test("a change made while a read ran is not taken as read", () => {
+	const versions = new FileVersions();
+	const file = join(dir, "raced.txt");
+	writeFileSync(file, "old\n");
+	const start = versionOf(file).version;
+	appendFileSync(file, "changed during the read\n");
+	versions.sawRead(file, start);
+	assert.equal(versions.check(file, "edit"), guardTexts.changed(file));
+	versions.sawRead(file, versionOf(file).version);
+	assert.equal(versions.check(file, "edit"), undefined);
+	// A file that did not exist when the read began is not taken as read.
+	const late = join(dir, "late.txt");
+	writeFileSync(late, "x");
+	const fresh = new FileVersions();
+	fresh.sawRead(late, undefined);
+	assert.equal(fresh.check(late, "edit"), guardTexts.notRead(late, "edit"));
 });
