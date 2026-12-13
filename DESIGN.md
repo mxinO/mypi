@@ -339,7 +339,7 @@ Providers cache a request's prefix, so a request that only appends to the last o
 conversation from the cache. Pi keeps its transcript append-only: a later prompt or tool change is
 a new system message, and an aborted reply is always left out. Models marked as taking system
 messages mid-conversation (`compat.supportsMidConvoSystemMessages`: in Pi's catalog, current
-Claude, GPT-5.4 and later, Kimi K2.6 and later) get that message where it is. For all others, the
+Claude, GPT-5.4 and later, Kimi K2.6 and later, some DeepSeek models) get that message where it is. For all others, the
 default, including custom `models.json` entries, older and local models and every Gemini model, the
 request is rebuilt with the current prompt and tools at its head, so any change to them misses
 the cache for the whole conversation. mypi therefore keeps the prompt and tool list fixed during a
