@@ -4,7 +4,7 @@
 // A command's output goes to a file as it arrives (cleaned of terminal escapes, capped), with a short
 // tail kept in memory for a failure's notification (a success reports only its file). Every command ends in `exit`, which sets its final status
 // once and sends at most one notification.
-import { createWriteStream, type WriteStream } from "node:fs";
+import { closeSync, createWriteStream, fstatSync, openSync, readSync, type WriteStream } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { name } from "./agent-helpers.ts";
 import type { Note } from "./agent-core.ts";
@@ -47,6 +47,51 @@ export const MOVE_MINUTES = 2;
 export const BASH_NOTE = ` Set run_in_background to start a command and return at once: for a server or watcher, or a long command whose result your next step does not need. Do not add & or nohup. Its output goes to a file, and a message reports when it ends. Meanwhile do other work or end your turn; do not sleep or poll just to wait for it, and do not report its result before the message arrives. A server does not end by itself: read the end of its output file to see that it is up, and stop it with task_stop when it is no longer needed. A command without a timeout still running after ${MOVE_MINUTES} minutes is moved to the background the same way.`;
 
 export const OUTPUT_LIMIT = 20 * 1024 * 1024;
+
+// A long foreground result keeps its start and its end, like Codex, within Pi's own budget (2000 lines
+// or 50KB): half for each. Pi keeps only the end, which loses the command's first error or the header
+// of a table.
+const HALF_LINES = 1000;
+const HALF_BYTES = 25 * 1024;
+/** Pi's note on a truncated result: the lines shown, the total, and the file with the whole output. */
+const PI_TRUNCATED = /\n\n\[Showing lines \d+-\d+ of (\d+)(?: \([^)\n]*\))?\. Full output: ([^\n]+?)\]/;
+
+/**
+ * A truncated bash result with its first and last lines in place of Pi's last ones. Text that Pi did
+ * not cut by lines or bytes (one very long line, or a full output that could not be saved) is returned
+ * as it is, as is everything after Pi's note (the exit status).
+ */
+export function headAndTail(text: string): string {
+	const match = PI_TRUNCATED.exec(text);
+	if (!match) return text;
+	const total = Number(match[1]);
+	const file = match[2]!;
+	let fd: number | undefined;
+	try {
+		fd = openSync(file, "r");
+		const size = fstatSync(fd).size;
+		const read = (start: number, length: number) => {
+			const buffer = Buffer.alloc(length);
+			return buffer.subarray(0, readSync(fd!, buffer, 0, length, start)).toString("utf8");
+		};
+		// Whole lines only: a cut line at the inner edge of either half is dropped.
+		let head = read(0, Math.min(HALF_BYTES, size)).split("\n");
+		if (size > HALF_BYTES) head.pop();
+		head = head.slice(0, HALF_LINES);
+		let tail = read(Math.max(0, size - HALF_BYTES), Math.min(HALF_BYTES, size)).split("\n");
+		if (size > HALF_BYTES) tail.shift();
+		if (tail.at(-1) === "") tail.pop();
+		tail = tail.slice(-HALF_LINES);
+		const omitted = total - head.length - tail.length;
+		if (omitted <= 0 || !head.length || !tail.length) return text;
+		const note = `[${omitted} line${omitted === 1 ? "" : "s"} omitted from the middle; the whole output (${total} lines) is in ${file}]`;
+		return `${head.join("\n")}\n\n${note}\n\n${tail.join("\n")}${text.slice(match.index + match[0].length)}`;
+	} catch {
+		return text;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
 const TAIL_KEEP = 8 * 1024;
 // A failure's report shows its last lines; each is cut, so a long line (minified code, base64) cannot
 // crowd out the rest or fill the context.
