@@ -53,19 +53,24 @@ export const OUTPUT_LIMIT = 20 * 1024 * 1024;
 // of a table.
 const HALF_LINES = 1000;
 const HALF_BYTES = 25 * 1024;
-/** Pi's note on a truncated result: the lines shown, the total, and the file with the whole output. */
-const PI_TRUNCATED = /\n\n\[Showing lines \d+-\d+ of (\d+)(?: \([^)\n]*\))?\. Full output: ([^\n]+?)\]/;
+/**
+ * Pi's note on a truncated result: the lines shown, the total, and the file with the whole output. It
+ * ends the text, but for one status line (an exit code, an abort, a timeout), so a note-like line in
+ * the output itself is never taken for it.
+ */
+const PI_TRUNCATED = /\n\n\[Showing lines \d+-\d+ of (\d+)(?: \([^)\n]*\))?\. Full output: ([^\n]+?)\](\n\n[^\n]*)?$/;
 
 /**
  * A truncated bash result with its first and last lines in place of Pi's last ones. Text that Pi did
  * not cut by lines or bytes (one very long line, or a full output that could not be saved) is returned
  * as it is, as is everything after Pi's note (the exit status).
  */
-export function headAndTail(text: string): string {
+export function headAndTail(text: string, savedTo?: string): string {
 	const match = PI_TRUNCATED.exec(text);
 	if (!match) return text;
 	const total = Number(match[1]);
 	const file = match[2]!;
+	if (savedTo !== undefined && file !== savedTo) return text;
 	let fd: number | undefined;
 	try {
 		fd = openSync(file, "r");
@@ -84,8 +89,10 @@ export function headAndTail(text: string): string {
 		tail = tail.slice(-HALF_LINES);
 		const omitted = total - head.length - tail.length;
 		if (omitted <= 0 || !head.length || !tail.length) return text;
-		const note = `[${omitted} line${omitted === 1 ? "" : "s"} omitted from the middle; the whole output (${total} lines) is in ${file}]`;
-		return `${head.join("\n")}\n\n${note}\n\n${tail.join("\n")}${text.slice(match.index + match[0].length)}`;
+		// Not in brackets: Pi's TUI takes a bracketed line naming the file for its own note and hides
+		// what follows.
+		const note = `(lines ${head.length + 1}-${total - tail.length} of ${total} omitted; the whole output is in ${file})`;
+		return `${head.join("\n")}\n\n${note}\n\n${tail.join("\n")}${match[3] ?? ""}`;
 	} catch {
 		return text;
 	} finally {

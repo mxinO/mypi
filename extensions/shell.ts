@@ -19,7 +19,7 @@ import { prepareTty, type TtyRun, ttyUnavailable } from "./tty.ts";
 
 // Pi's description says it keeps the last lines; mypi keeps the first and the last (headAndTail).
 const PI_TRUNCATION = "Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file.";
-const TRUNCATION = "Output over 2000 lines or 50KB keeps its first and last 1000 lines (25KB each), and the whole output is saved to a file.";
+const TRUNCATION = "Output over 2000 lines or 50KB keeps up to 1000 lines or 25KB from each end, whichever is less, and the whole output is saved to a file the result names.";
 
 /** Output a foreground command keeps in memory, so a moved command's file starts with it. */
 const KEEP_BYTES = 1024 * 1024;
@@ -243,7 +243,8 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					const result = await definition.execute(toolCallId, input, signal, onUpdate, ctx);
 					if (!started) {
 						const first = result.content[0];
-						if (first?.type === "text") return { ...result, content: [{ ...first, text: headAndTail(first.text) }, ...result.content.slice(1)] };
+						const savedTo = (result.details as { fullOutputPath?: string } | undefined)?.fullOutputPath;
+						if (first?.type === "text" && savedTo) return { ...result, content: [{ ...first, text: headAndTail(first.text, savedTo) }, ...result.content.slice(1)] };
 						return result;
 					}
 					return startedText(started);

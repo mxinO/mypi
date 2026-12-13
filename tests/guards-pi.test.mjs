@@ -77,10 +77,10 @@ test("a long bash result keeps its first and last lines; the description says so
 	assert.deepEqual(calls.map((call) => [call.name, call.isError]), [["bash", true]]);
 	const text = lastToolResult(model.requests[1]);
 	assert.ok(text.startsWith("1\n2\n3\n"), text.slice(0, 20));
-	assert.match(text, /\n1000\n\n\[3000 lines omitted from the middle; the whole output \(5000 lines\) is in [^\]]+\]\n\n4001\n/);
+	assert.match(text, /\n1000\n\n\(lines 1001-4000 of 5000 omitted; the whole output is in [^)]+\)\n\n4001\n/);
 	assert.ok(text.endsWith("5000\n\nCommand exited with code 3"), text.slice(-40));
 	const bash = model.requests[0].tools.find((tool) => (tool.function?.name ?? tool.name) === "bash");
 	const description = bash.function?.description ?? bash.description;
-	assert.ok(description.includes("keeps its first and last 1000 lines"), description);
+	assert.ok(description.includes("keeps up to 1000 lines or 25KB from each end"), description);
 	assert.ok(!description.includes("truncated to last"));
 });
