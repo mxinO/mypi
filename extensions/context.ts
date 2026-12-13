@@ -26,8 +26,8 @@ export default function (pi: ExtensionAPI) {
 		event.systemPromptOptions.sections.date = dateText();
 	});
 
-	// Esc in the TUI is the user's interrupt. Elsewhere an abort is a host's or Pi's own (an RPC host,
-	// a parent's agent_send interrupt, shutdown), like goal.ts's pause.
+	// An abort in the TUI is the user's (Esc, or a command such as /compact or /new during a run).
+	// Elsewhere it is a host's or a parent's (an RPC host, agent_send's interrupt), as for goal.ts's pause.
 	pi.on("agent_settled", (event, ctx) => {
 		if (!event.aborted || ctx.mode !== "tui") return;
 		// Stored for the next request; it starts nothing.

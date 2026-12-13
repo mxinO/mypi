@@ -194,14 +194,20 @@ Four small gaps, each closed as the references close it:
 - **Read before edit** (`extensions/file-guard.ts`, no tokens until it blocks): Claude Code's
   check. `edit` and `write` refuse an existing file not read in this session, or changed after the
   model last read or wrote it (device, inode, size and modification time, as Pi's own
-  `getFileRevision`), so an edit from a stale view does not undo someone else's change. A new file
-  needs no read. Each session keeps its own record, so a file a subagent changed is read again.
+  `getFileRevision`), so an edit from a stale view does not undo someone else's change. A read's
+  version is taken before it runs, so a change made meanwhile is not taken as read. A new file
+  needs no read. Each session keeps its own record in memory, so a file a subagent changed is
+  read again, and so is every file after `/resume` or a subagent's next run.
 - **Shell functions** (`extensions/shell-snapshot.ts`): Pi runs `bash -c`, which reads no startup
   file, so `conda activate` or `module load` fail. Like Codex's shell snapshot, the functions of
   the user's interactive login shell are captured once per process in the background (10 s limit,
   stdin closed, own process group), checked to load cleanly, and loaded before each command of
-  mypi's `bash`. Only functions: exports already reach commands, and aliases would change what a
-  command means (`rm -i`). Only bash. Subagents keep Pi's plain bash.
+  mypi's `bash` (~3 ms for ~65 KB). Only functions: exports already reach commands, and aliases
+  would change what a command means (`rm -i`). `command_not_found_handle` is left out, and
+  `extglob` stays on, since bash-completion's functions need it. Only bash. Subagents keep Pi's
+  plain bash. As in Codex, the capture runs the startup files: a daemon they start in its own
+  session (`eval $(ssh-agent)`) outlives it, and functions that read variables (`$CONDA_EXE`) work
+  only if Pi was started from a shell that set them.
 
 ### Background commands are mypi's own
 
