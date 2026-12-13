@@ -243,6 +243,38 @@ and `/tasks`.
   `clear_queue`, print mode (waiting, and a left-over server stopped), the 10-minute move (shortened
   by `MYPI_TEST_MOVE_SECONDS`), and a restart notice.
 
+### Goals are mypi's own
+
+Codex and Claude Code keep working on a stated objective across turns (`/goal`); Pi has none, and
+an RPC host's own goal loop did not know about mypi's background tasks: a model that
+correctly ended its turn to wait for one was restarted at once, then polled or idled until the loop
+gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi` and RPC hosts alike.
+
+| | Claude Code | Codex | mypi |
+|---|---|---|---|
+| Set, clear | `/goal <objective>`, `/goal clear` | `/goal`; `create_goal` when the user asks | `/goal <objective>` (`/goal set …` for one starting with a verb), `/goal clear` |
+| Pause, resume | no | the user; the model only at the user's request | `/goal pause [reason]`, `/goal resume`; the model only at the user's explicit request |
+| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `update_goal` (complete, blocked, paused), active only while a goal runs |
+| Stuck | ? | the model marks `blocked` after 3 turns of one blocker | the same, plus 3 idle or 3 failed laps end it `blocked` |
+| Budget | no | optional token budget | none (`/goal` shows laps) |
+
+- **State** is a `mypi-goal` custom entry (`goalId`, `objective`, `status`, `laps`, `reason`); the
+  latest on the current branch wins. Restored at session start and on `/tree`; a fork restores an
+  active goal as paused. Registered by tasks.ts, so subagents never get it.
+- **The loop** runs at Pi's settle boundary, after tasks.ts's handler: when the goal is active, no
+  earlier handler continues and no task is busy (running commands or subagents, or task messages not
+  yet delivered), it gives one more request with a hidden continuation restating the goal. While a
+  task is busy it does nothing and counts nothing: the task's message starts the next turn.
+- **Setting a goal** starts a turn when idle in the TUI, print and JSON mode (print and JSON wait for
+  the whole goal); in RPC the client starts it. Mid-run the goal arrives as a hidden steer. In RPC
+  and after a restart the goal is restated, hidden, when the next run starts.
+- **Stale calls:** every goal message carries its `goalId`; `update_goal` is refused until a request
+  has carried the current one, so a call meant for a replaced goal cannot end the new one.
+- **Esc** pauses the goal in the TUI. In RPC, print and JSON an abort leaves it active (an RPC
+  host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart).
+- **Tool activation** switches only when a goal starts or ends, never on pause and resume: a change
+  of tools costs one prompt-cache miss on most providers.
+
 ## What is in v1
 
 | Gap | Plugin (pinned) | Narrowing |
@@ -251,6 +283,7 @@ and `/tasks`.
 | Subagents | mypi's `extensions/tasks.ts`, `agent.ts` | See "Subagents are mypi's own". |
 | Todo list | mypi's `extensions/todo.ts` | Whole-list `todo_write`; see "The todo tool is mypi's own". |
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
+| Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
 | Google Docs, Sheets, Slides | `pi-google-workspace` (ours, git dependency) | Its extension via the manifest; its MCP server via the managed `mcp.json` entry. Replaces the current separate install. |
 
 Search, todo, background commands and subagents were checked live in RPC mode (no UI) on Pi 1.9.1;

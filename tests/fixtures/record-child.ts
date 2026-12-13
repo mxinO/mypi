@@ -14,7 +14,12 @@ export default function (pi: ExtensionAPI) {
 	};
 	pi.on("session_start", () => {
 		const bash = pi.getAllTools().find((tool) => tool.name === "bash");
-		record({ type: "bash", params: Object.keys((bash?.parameters as any)?.properties ?? {}) });
+		record({
+			type: "bash",
+			params: Object.keys((bash?.parameters as any)?.properties ?? {}),
+			tools: pi.getAllTools().map((tool) => tool.name),
+			commands: pi.getCommands().map((command) => command.name),
+		});
 	});
 	// At agent_start, after every extension has changed the prompt.
 	pi.on("agent_start", (_event, ctx) => record({ type: "prompt", systemPrompt: ctx.getSystemPrompt(), model: ctx.model && `${ctx.model.provider}/${ctx.model.id}` }));

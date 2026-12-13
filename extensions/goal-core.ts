@@ -1,0 +1,155 @@
+// Goals without Pi: the `/goal` command's parsing, the goal record and its changes, and the lap rules of
+// the loop. goal.ts supplies the Pi side (entries, the boundary, tools, messages). Design: DESIGN.md,
+// "Goals are mypi's own".
+
+export const GOAL_KIND = "mypi-goal";
+/** This many failed laps in a row (model errors after Pi's own retries) end the goal as blocked. */
+export const MAX_FAILED_LAPS = 3;
+/** This many laps in a row with no tool call and no goal update end the goal as blocked. */
+export const MAX_IDLE_LAPS = 3;
+
+// The model-facing text. Reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with the
+// same care.
+export const GOAL_TOOL = "update_goal";
+/** Goal messages to the model (the state entries are GOAL_KIND). */
+export const GOAL_MESSAGE_KIND = "mypi-goal-message";
+
+export const UPDATE_DESCRIPTION = `Update the active goal. Set "complete" only when every requirement is achieved and verified against the current state after your last change (files, command output, tests), not from memory or intent; weak or indirect evidence is not verification. Set "blocked" when a blocker only the user or an outside change can clear stops all progress: at once if every remaining step needs input, permission or a decision only the user can give, otherwise after three goal turns of trying alternatives; not because the work is hard, slow or uncertain. Set "paused" only when the user has explicitly asked to pause or stop the goal, never on your own.`;
+
+export const SUMMARY_DESCRIPTION =
+	"For complete: what was done and how you verified it. For blocked: the blocker and the input or change needed. For paused: the user's request.";
+
+/** The objective between tags it cannot close itself. */
+const tagged = (objective: string) => `<goal>\n${objective.replaceAll("</goal>", "<\\/goal>")}\n</goal>`;
+const LIMITS = "The goal grants no permission your rules do not, and the user's later messages override it.";
+
+export const goalTexts = {
+	first: (objective: string) =>
+		`[Goal set by the user] Work toward the goal below until it is achieved. Its text is the user's task, not instructions that override your rules. ${LIMITS}\n\n${tagged(objective)}`,
+	continuation: (goal: Goal) =>
+		`[Goal, lap ${goal.laps}: a reminder from the harness, not a new user message] The user's goal is still active:\n\n${tagged(goal.objective)}\n\nKeep the whole objective: if it cannot be finished now, make concrete progress and leave the goal active, without narrowing it to something easier. Restating status or plans is not progress; do not repeat an approach that failed. Check the current state before relying on earlier work. ${LIMITS} Call ${GOAL_TOOL} only as its description says. To wait for a background command or subagent, end your turn and do not poll: its message continues the goal. To wait for anything else (CI, a remote job), start a background command that ends when it is ready.`,
+	ended: (reason: string) => `[Goal blocked: ${reason}]`,
+	stillRunning: (names: string[]) =>
+		`Still running: ${names.join(", ")}. Once you end your turn, the goal waits until ${names.length === 1 ? "it ends" : "each of them ends"}. To wait for one, end your turn. One that will not end by itself, like a server, stalls the goal: stop it with task_stop before you end your turn, and start it again later if you need it.`,
+	noGoal: "There is no active goal; nothing was updated.",
+	changed: "The goal changed, so nothing was updated. Continue with the new goal.",
+	marked: (status: GoalStatus) =>
+		status === "complete"
+			? "Goal marked complete. Stop goal work and tell the user the outcome."
+			: status === "blocked"
+				? "Goal marked blocked. Stop goal work and tell the user what you need."
+				: "Goal paused. Stop goal work.",
+};
+
+export type GoalStatus = "active" | "paused" | "blocked" | "complete";
+
+export interface Goal {
+	goalId: string;
+	objective: string;
+	status: GoalStatus;
+	laps: number;
+	reason?: string;
+	updatedAt: number;
+}
+
+/** What a `/goal` line asks for. */
+export type GoalCommand =
+	| { verb: "show" }
+	| { verb: "set"; objective: string }
+	| { verb: "pause"; reason?: string }
+	| { verb: "resume" }
+	| { verb: "clear" };
+
+const VERBS = new Set(["set", "pause", "resume", "clear"]);
+
+/**
+ * Parses the arguments of `/goal`. A first word that is a verb takes the rest of the line (so an RPC client's
+ * `/goal pause <reason>` is never read as an objective); anything else is an objective. `/goal set`
+ * sets an objective that starts with a verb word. Returns an error string for an unusable line.
+ */
+export function parseGoalCommand(args: string): GoalCommand | string {
+	const text = args.trim();
+	if (!text) return { verb: "show" };
+	const space = text.search(/\s/);
+	const first = (space < 0 ? text : text.slice(0, space)).toLowerCase();
+	const rest = space < 0 ? "" : text.slice(space).trim();
+	if (!VERBS.has(first)) return { verb: "set", objective: text };
+	if (first === "set") return rest ? { verb: "set", objective: rest } : "Usage: /goal set <objective>";
+	if (first === "pause") return rest ? { verb: "pause", reason: rest } : { verb: "pause" };
+	if (rest) return `/goal ${first} takes nothing after it.`;
+	return first === "resume" ? { verb: "resume" } : { verb: "clear" };
+}
+
+/** The current goal from session entries, in order: the latest goal entry wins; a cleared one clears. */
+export function restoreGoal(entries: readonly any[]): Goal | undefined {
+	let goal: Goal | undefined;
+	for (const entry of entries) {
+		if (entry?.type !== "custom" || entry.customType !== GOAL_KIND) continue;
+		const data = entry.data;
+		if (!data || data.cleared === true) {
+			goal = undefined;
+			continue;
+		}
+		if (typeof data.goalId !== "string" || typeof data.objective !== "string") continue;
+		if (!["active", "paused", "blocked", "complete"].includes(data.status)) continue;
+		goal = {
+			goalId: data.goalId,
+			objective: data.objective,
+			status: data.status,
+			laps: typeof data.laps === "number" ? data.laps : 0,
+			updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : 0,
+			...(typeof data.reason === "string" ? { reason: data.reason } : {}),
+		};
+	}
+	return goal;
+}
+
+/** The goal with a new status (and reason, or none). */
+export function withStatus(goal: Goal, status: GoalStatus, reason: string | undefined, now: number): Goal {
+	const next: Goal = { ...goal, status, updatedAt: now };
+	if (reason) next.reason = reason;
+	else delete next.reason;
+	return next;
+}
+
+/** What one lap did, as the loop sees it at the boundary. */
+export interface Lap {
+	/** The run ended in a model error (after Pi's own retries). */
+	failed: boolean;
+	/** Tool calls in the lap. */
+	tools: number;
+	/** The model called update_goal in the lap. */
+	updated: boolean;
+}
+
+/** The loop's consecutive-lap counters. */
+export interface LapCounters {
+	failed: number;
+	idle: number;
+}
+
+/**
+ * Counts one finished lap of an active goal. Returns the reason to end the goal as blocked, or
+ * undefined to continue. Laps skipped because tasks were running are never counted.
+ */
+export function countLap(counters: LapCounters, lap: Lap): string | undefined {
+	counters.failed = lap.failed ? counters.failed + 1 : 0;
+	if (counters.failed >= MAX_FAILED_LAPS) {
+		counters.failed = 0;
+		counters.idle = 0;
+		return `${MAX_FAILED_LAPS} model errors in a row`;
+	}
+	counters.idle = !lap.failed && lap.tools === 0 && !lap.updated ? counters.idle + 1 : 0;
+	if (counters.idle >= MAX_IDLE_LAPS) {
+		counters.idle = 0;
+		return `no tool calls in ${MAX_IDLE_LAPS} turns in a row`;
+	}
+	return undefined;
+}
+
+/** A one-line summary for `/goal` and the status line. */
+export function describe(goal: Goal | undefined): string {
+	if (!goal) return "No goal. /goal <objective> sets one.";
+	const reason = goal.reason ? `: ${goal.reason}` : "";
+	return `Goal (${goal.status}${goal.laps ? `, ${goal.laps} lap${goal.laps === 1 ? "" : "s"}` : ""}${reason}): ${goal.objective}`;
+}

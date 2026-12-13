@@ -17,9 +17,13 @@ const ACTIVE_TOOLS = [
 	// extensions/todo.ts
 	"todo_write",
 ];
-const INACTIVE_TOOLS = ["find", "grep", "ls", "powershell", "web_enable"];
+const INACTIVE_TOOLS = [
+	"find", "grep", "ls", "powershell", "web_enable",
+	"update_goal", // extensions/goal.ts: active only while a goal runs
+];
 const COMMANDS = [
 	"tasks", // extensions/tasks.ts
+	"goal", // extensions/goal.ts
 ];
 
 let agent, loaded, prompt;

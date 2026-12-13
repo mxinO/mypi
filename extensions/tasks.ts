@@ -21,6 +21,7 @@ import { dedupe, KIND, name, notes } from "./agent-helpers.ts";
 import { CHILD_FLAG, type Hub, registerSubagents, result } from "./agent.ts";
 import { type ShellRecord, Shells, shellNotes } from "./shell-core.ts";
 import { shellTool } from "./shell.ts";
+import { registerGoal } from "./goal.ts";
 
 /** The custom entry type of background command records (notifications use KIND, like subagents'). */
 const SHELL_KIND = "mypi-shell";
@@ -180,14 +181,17 @@ export default function (pi: ExtensionAPI) {
 	// so it can stop what it no longer needs. Pi gives this wait no abort signal: a signal stops the tasks.
 	const named = new Set<string>();
 	const entry = (note: Note) => ({ type: "custom_message" as const, customType: KIND, content: note.text, display: true, details: { key: note.key } });
-	pi.on("agent_before_settle", async () => {
+	pi.on("agent_before_settle", async (event) => {
 		if (!oneShot) return;
 		const running = () => shells.list().filter((record) => record.status === "running");
 		if (!printQueue.length && !agents.activeCount() && running().some((record) => !named.has(record.id))) {
 			const commands = running();
 			for (const record of commands) named.add(record.id);
 			const ids = commands.map((record) => record.id).join(",");
-			return { entries: [entry({ key: `waiting:${ids}`, text: shellNotes.waiting(commands.map((record) => name(record.id, record.label))) })], continue: true };
+			return {
+				entries: [...event.entries, entry({ key: `waiting:${ids}`, text: shellNotes.waiting(commands.map((record) => name(record.id, record.label))) })],
+				continue: true,
+			};
 		}
 		const active = () => agents.activeCount() + shells.activeCount();
 		if (!printQueue.length && !active()) return;
@@ -211,7 +215,19 @@ export default function (pi: ExtensionAPI) {
 			wake = () => {};
 		}
 		if (!printQueue.length) return;
-		return { entries: printQueue.splice(0).map(entry), continue: true };
+		return { entries: [...event.entries, ...printQueue.splice(0).map(entry)], continue: true };
+	});
+
+	// Goals, registered after the boundary handler above so theirs runs second and sees its result.
+	registerGoal(pi, {
+		busy: () => ({
+			others: agents.activeCount() + printQueue.length + [...pending.values()].filter((each) => each.tries < MAX_WAKES).length,
+			commands: shells
+				.list()
+				.filter((record) => record.status === "running")
+				.map((record) => name(record.id, record.label)),
+		}),
+		child: () => pi.getFlag(CHILD_FLAG) === true,
 	});
 
 	const listText = () =>
