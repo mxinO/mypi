@@ -93,3 +93,15 @@ test("a change made while a read ran is not taken as read", () => {
 	fresh.sawRead(late, undefined);
 	assert.equal(fresh.check(late, "edit"), guardTexts.notRead(late, "edit"));
 });
+
+test("an edit that ran beside a read of the same file is not undone by the read's record", () => {
+	const versions = new FileVersions();
+	const file = join(dir, "beside.txt");
+	writeFileSync(file, "a\n");
+	versions.saw(file);
+	const start = versionOf(file).version;
+	appendFileSync(file, "the model's own edit\n");
+	versions.saw(file);
+	versions.sawRead(file, start);
+	assert.equal(versions.check(file, "edit"), undefined);
+});

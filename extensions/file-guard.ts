@@ -61,11 +61,13 @@ export class FileVersions {
 
 	/**
 	 * Records a read that started at version `start`: if the file changed while it ran, the start is
-	 * kept, so the next edit is refused as changed (or as not read, if the file did not exist yet).
+	 * kept, so the next edit is refused as changed (or as not read, if the file did not exist yet),
+	 * unless the change was the model's own edit or write, already recorded.
 	 */
 	sawRead(path: string, start: string | undefined): void {
 		const current = versionOf(path);
-		if (current && start !== undefined) this.seen.set(current.key, start);
+		// An edit or write that ran beside the read may already have recorded the current version.
+		if (current && start !== undefined && this.seen.get(current.key) !== current.version) this.seen.set(current.key, start);
 	}
 
 	/** Why `tool` may not change `path` now, or undefined when it may (a new file needs no read). */

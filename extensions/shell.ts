@@ -88,13 +88,20 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 		const shellPath = settings.shellPath ? cliPath(settings.shellPath) : undefined;
 		const local = createLocalBashOperations({ shellPath });
 		const base = createBashToolDefinition(process.cwd(), { shellPath, commandPrefix: settings.shellCommandPrefix });
-		const shell = getShellConfig(shellPath).shell;
+		// A missing custom shell fails each command with Pi's own error; it must not fail session start.
+		let shell: string | undefined;
+		try {
+			shell = getShellConfig(shellPath).shell;
+		} catch {
+			shell = undefined;
+		}
 		// A failed capture (or an unusable output directory) leaves commands as Pi runs them.
-		if (!snapshots.has(shell)) {
+		if (shell && !snapshots.has(shell)) {
+			const login = shell;
 			const snapshot: Snapshot = {};
-			snapshots.set(shell, snapshot);
+			snapshots.set(login, snapshot);
 			void Promise.resolve()
-				.then(() => snapshotFunctions(shell, join(outputDir(ctx), "functions.sh")))
+				.then(() => snapshotFunctions(login, join(outputDir(ctx), "functions.sh")))
 				.then(
 					(load) => void (snapshot.load = load),
 					() => undefined,
@@ -218,7 +225,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					});
 				};
 
-				const commandPrefix = withFunctions(snapshots.get(shell)?.load, settings.shellCommandPrefix);
+				const commandPrefix = withFunctions(shell ? snapshots.get(shell)?.load : undefined, settings.shellCommandPrefix);
 				const definition = createBashToolDefinition(ctx.cwd, { shellPath, commandPrefix, operations });
 				const startedText = async ({ id, file }: { id: string; file: string }) => {
 					if (!tty) return text(`Started background command ${id}; its output is written to ${file}, and a message reports when it ends.`);
