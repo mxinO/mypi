@@ -3,7 +3,7 @@
 // guard sees commands typed across sends.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { echoOf, guardSend, keysOf, lastOf, LineCleaner, QUIET_MS, RESULT_CHARS, Term } from "../extensions/tty-core.ts";
+import { controlsOf, echoOf, guardSend, keysOf, lastOf, LineCleaner, QUIET_MS, RESULT_CHARS, Term } from "../extensions/tty-core.ts";
 
 /** Runs chunks through a cleaner; `null` flushes. Returns the log. */
 function clean(...chunks) {
@@ -54,6 +54,13 @@ test("typed text: Enter is \\r, and the expected echo applies backspaces and sto
 	assert.equal(echoOf("bob\n"), "bob\n");
 	assert.equal(echoOf("bpb\x7f\x7fob\n"), "bob\n");
 	assert.equal(echoOf("ls\x03more"), "ls");
+});
+
+test("a written-out control escape becomes the control character; other escapes stay", () => {
+	assert.equal(controlsOf("\\u0003"), "\x03");
+	assert.equal(controlsOf("a\\u001b[Ab\\u007F"), "a\x1b[Ab\x7f");
+	assert.equal(controlsOf("\x03"), "\x03");
+	assert.equal(controlsOf("print('\\u0041')"), "print('\\u0041')");
 });
 
 test("the guard reads the unfinished input and the new text as one script", () => {

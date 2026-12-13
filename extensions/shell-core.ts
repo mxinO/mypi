@@ -8,7 +8,7 @@ import { createWriteStream, type WriteStream } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { name } from "./agent-helpers.ts";
 import type { Note } from "./agent-core.ts";
-import { guardSend, keysOf, QUIET_MS, SEND_BYTES, Term, type WaitEnd } from "./tty-core.ts";
+import { controlsOf, guardSend, keysOf, QUIET_MS, SEND_BYTES, Term, type WaitEnd } from "./tty-core.ts";
 import { REASON } from "./command-guard.ts";
 
 export type ShellStatus = "running" | "done" | "failed" | "stopped";
@@ -356,6 +356,8 @@ export class Shells {
 	 * kept out of the log as well as out of results, as it may be a secret.
 	 */
 	send(id: string, text: string, checked = true): string | undefined {
+		// The model's text may spell a control key as an escape; the user's own typing is taken as is.
+		if (checked) text = controlsOf(text);
 		const error = this.inputError(id);
 		if (error) return error;
 		const live = this.live.get(id)!;

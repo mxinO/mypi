@@ -159,6 +159,14 @@ function escapeEnd(text: string, start: number): number {
 export const keysOf = (text: string) => text.replace(/\r?\n/g, "\r");
 
 /**
+ * The model's text with a written-out control escape (`\u0003`, `\u001b`) turned into the character.
+ * Some models cannot emit a control character in a tool call and write the escape instead, as the
+ * description spells it; text that means the escape literally is rare in typed input.
+ */
+export const controlsOf = (text: string) =>
+	text.replace(/\\u00([01][0-9a-fA-F]|7[fF])/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+
+/**
  * The echo a terminal shows for typed text, as the cleaner writes it: Enter ends a line and
  * backspaces remove what they delete. It stops at any other control character (Ctrl-C echoes as
  * `^C`), so what follows counts as output.

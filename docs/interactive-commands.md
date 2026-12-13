@@ -189,6 +189,12 @@ task_send {id, text, wait_seconds?}
 - Each `\n` is written as `\r`, which is what a terminal's Enter key sends. Line-by-line reads get
   their line as before; programs that read keys (and Go TUI libraries) see Enter instead of
   Ctrl-J. DeepSeek Harness also submits with `\r`.
+- A control escape written out in the model's text (`\u0003`, `\u001b`: `\u00` and a control
+  code) becomes the character. In the live run Claude Sonnet 5.5 sent the six characters `\u0003`
+  twice and gave up on Ctrl-C, while GPT sent the character itself. Codex gives no guidance and
+  DeepSeek Harness has a separate `terminal_signal` tool; translating keeps one tool and the
+  description as it is. Text that means such an escape literally is rare in typed input; the
+  user's `/tasks send` line is taken as is.
 - `text` is capped (4 KB); sending to a command that was not started with `tty` fails with "b3 was
   not started with tty, so it has no input. If it is waiting for input, stop it; run it again with
   tty only if repeating it is safe." A command that has ended fails with its exit status and
