@@ -157,6 +157,7 @@ test("a subagent runs in the background with mypi's rules, and its report starts
 	assert.ok(prompts.length > 0, "a child started");
 	const bash = childRecord(from).filter((entry) => entry.type === "bash");
 	assert.ok(bash.length > 0 && bash.every((entry) => !entry.params.includes("run_in_background")), "a child's bash has no background mode");
+	assert.ok(bash.every((entry) => !entry.tools.includes("update_goal") && !entry.commands.includes("goal")), "a child has no goal");
 	for (const { systemPrompt } of prompts) {
 		assert.match(systemPrompt, /You are a subagent: another agent, not the user/, "the child is told it is a subagent");
 		assert.ok(systemPrompt.includes(RULE), "the child has mypi's destructive-command rule");
@@ -574,4 +575,103 @@ test("a subagent runs on a configured model when the user asks for another model
 	await reports(pi, start);
 	const prompts = childRecord(from).filter((entry) => entry.type === "prompt");
 	assert.ok(prompts.length > 0 && prompts.every((entry) => entry.model.endsWith(SECOND_MODEL)), JSON.stringify(prompts.map((entry) => entry.model)));
+});
+
+// Goals (extensions/goal.ts). Assertions read the goal's own state entries (`entry_appended`), not
+// tool replies: a refused update_goal is an error, and a lap is a committed entry.
+const goalStates = (events) =>
+	events.filter((event) => event.type === "entry_appended" && event.entry?.customType === "mypi-goal").map((event) => event.entry.data);
+const goalUpdates = (events) => toolCalls(events).filter((call) => call.name === "update_goal");
+// JSON mode prints every event, so a one-shot run shows the whole loop.
+const jsonRun = (prompt) => {
+	const run = spawnSync("pi", ["--no-extensions", "--no-mcp", "-e", REPO_DIR, "--no-session", "--mode", "json", "-p", prompt], {
+		cwd: work,
+		env: testEnv(agent.env),
+		encoding: "utf8",
+		timeout: TURN_MS * 3,
+	});
+	const events = run.stdout.split("\n").flatMap((line) => {
+		try {
+			return [JSON.parse(line)];
+		} catch {
+			return [];
+		}
+	});
+	return { run, events };
+};
+
+test("a goal runs across turns until the model verifies it and marks it complete", { skip: !live }, () => {
+	const dir = `goal-${Date.now() % 100000}`;
+	const { run, events } = jsonRun(
+		`/goal In ./${dir}, create a.txt containing 'alpha', then b.txt containing the contents of a.txt followed by ' beta'. Do one file per turn.`,
+	);
+	assert.equal(run.status, 0, run.stderr);
+	assert.equal(readFileSync(join(work, dir, "b.txt"), "utf8").trim(), "alpha beta");
+	const states = goalStates(events);
+	assert.ok(states.some((state) => state.laps >= 1), `the loop continued at least once: ${JSON.stringify(states)}`);
+	assert.equal(states.at(-1)?.status, "complete", JSON.stringify(states.at(-1)));
+});
+
+test("in RPC mode a goal waits for a background command, then its message continues the goal", { skip: !live }, async () => {
+	const dir = `goalbg-${Date.now() % 100000}`;
+	mkdirSync(join(work, dir));
+	const start = pi.events.length;
+	await pi.request({
+		type: "prompt",
+		message: `/goal In ./${dir}: run the bash command \`sleep 20; echo ready > step1.txt\` in the background (run_in_background). After it has finished, write the word in step1.txt, uppercased, into step2.txt.`,
+	});
+	await sleep(1000);
+	assert.equal((await pi.request({ type: "get_state" })).isStreaming, false, "in RPC, setting a goal starts no run");
+	await pi.request({ type: "prompt", message: "Work on your goal." });
+	// The run that started the command settles while the command runs (after at most one "Still
+	// running" lap), then no lap is added until the command's end message continues the goal.
+	await until(() => backgroundCalls(pi.events.slice(start)).length > 0, "the background start");
+	await until(() => pi.events.slice(start).some((event) => event.type === "agent_settled"), "the first run's settle");
+	assert.equal(existsSync(join(work, dir, "step1.txt")), false, "the run settled while the command still ran");
+	const settled = pi.events.length;
+	await until(() => existsSync(join(work, dir, "step1.txt")), "step1.txt", 60_000);
+	await sleep(500);
+	const ended = pi.events.length;
+	assert.deepEqual(goalStates(pi.events.slice(settled, ended)), [], "no lap while the goal waited for the command");
+	const polled = toolCalls(pi.events.slice(start, ended)).filter((call) => call.name === "task_list" || (call.name === "bash" && !call.args.run_in_background && /\bsleep\b/.test(call.args.command ?? "")));
+	assert.deepEqual(polled.map((call) => call.args), [], "no polling while the command ran");
+	await until(() => existsSync(join(work, dir, "step2.txt")), "step2.txt", TURN_MS * 2);
+	await idle(pi);
+	assert.equal(readFileSync(join(work, dir, "step2.txt"), "utf8").trim(), "READY");
+	const states = goalStates(pi.events.slice(start));
+	assert.ok(!states.some((state) => state.status === "blocked"), `never blocked while waiting: ${JSON.stringify(states)}`);
+	assert.equal(states.at(-1)?.status, "complete", JSON.stringify(states.at(-1)));
+});
+
+// The model cannot be made to send a stale update_goal, so this shows only that a new goal replaces
+// a running one; the refusal itself is the seenGoalId check in goal.ts.
+test("a goal set mid-run reaches the model at once and replaces the running goal", { skip: !live }, async () => {
+	const start = pi.events.length;
+	await pi.request({ type: "prompt", message: "/goal Write a 300-line poem about mountains into ./mountains.txt, one stanza of 10 lines per turn." });
+	await pi.request({ type: "prompt", message: "Work on your goal." });
+	await until(() => toolCalls(pi.events.slice(start)).length > 0, "the first goal's first tool call");
+	assert.equal((await pi.request({ type: "get_state" })).isStreaming, true, "the first goal is still running");
+	const marker = `OTTER-${Date.now() % 100000}`;
+	await pi.request({ type: "prompt", message: `/goal Write the word ${marker} into ./otter.txt and nothing else.` });
+	await until(() => existsSync(join(work, "otter.txt")), "the new goal's file", TURN_MS * 2);
+	await idle(pi);
+	assert.equal(readFileSync(join(work, "otter.txt"), "utf8").trim(), marker);
+	const states = goalStates(pi.events.slice(start));
+	const second = states.at(-1);
+	assert.match(second?.objective ?? "", new RegExp(marker));
+	assert.equal(second.status, "complete", JSON.stringify(second));
+});
+
+test("an abort in RPC mode leaves the goal active, and the user can pause it in words", { skip: !live }, async () => {
+	const start = pi.events.length;
+	await pi.request({ type: "prompt", message: "/goal Write a 200-line poem about rivers into ./river.txt, one stanza per turn." });
+	await pi.request({ type: "prompt", message: "Work on your goal." });
+	await until(() => toolCalls(pi.events.slice(start)).length > 0, "the goal's first tool call");
+	await pi.request({ type: "abort" }, 60_000);
+	await idle(pi);
+	assert.equal(goalStates(pi.events.slice(start)).at(-1)?.status, "active", "the abort did not pause the goal");
+	const run = await pi.prompt("Stop working on the goal: pause it. Then reply 'paused'.", TURN_MS);
+	assert.equal(goalUpdates(run).at(-1)?.args.status, "paused");
+	assert.equal(goalStates(pi.events.slice(start)).at(-1)?.status, "paused", "the goal is paused");
+	await pi.request({ type: "prompt", message: "/goal clear" });
 });
