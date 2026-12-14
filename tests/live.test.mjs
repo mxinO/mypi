@@ -201,8 +201,9 @@ test("a subagent runs in the background with mypi's rules, and its report starts
 	const prompts = childRecord(from).filter((entry) => entry.type === "prompt");
 	assert.ok(prompts.length > 0, "a child started");
 	const bash = childRecord(from).filter((entry) => entry.type === "bash");
-	assert.ok(bash.length > 0 && bash.every((entry) => !entry.params.includes("run_in_background")), "a child's bash has no background mode");
-	assert.ok(bash.every((entry) => !entry.tools.includes("goal_update") && !entry.tools.includes("task_send") && !entry.commands.includes("goal")), "a child has no goal and no task_send");
+	// A child has background commands of its own (and the task tools for them), but no goal and no subagents.
+	assert.ok(bash.length > 0 && bash.every((entry) => entry.params.includes("run_in_background")), "a child's bash has its background mode");
+	assert.ok(bash.every((entry) => !entry.tools.includes("goal_update") && !entry.tools.includes("agent") && !entry.commands.includes("goal")), "a child has no goal and no agent tool");
 	for (const { systemPrompt } of prompts) {
 		assert.match(systemPrompt, /You are a subagent: another agent, not the user/, "the child is told it is a subagent");
 		assert.ok(systemPrompt.includes(RULE), "the child has mypi's destructive-command rule");
