@@ -329,3 +329,33 @@ test("SIGTERM during a turn: a background command is reported as stopped by the 
 	assert.match(seen, new RegExp(`Background command b1 \\(sleep ${seconds}\\) was stopped when this session restarted`), seen.slice(-2000));
 	assert.doesNotMatch(seen, /failed with exit code 137/);
 });
+
+test("after a compaction, a file read before it must be read again before an edit", async () => {
+	const work = join(tmpdir(), `mypi-guard-compact-${process.pid}`);
+	mkdirSync(work, { recursive: true });
+	cleanups.push(() => import("node:fs").then((fs) => fs.rmSync(work, { recursive: true, force: true })));
+	const file = join(work, "notes.txt");
+	writeFileSync(file, "alpha\n");
+	const model = await fakeModel([
+		() => ({ tool: "read", args: { path: file } }),
+		() => ({ text: "read it" }),
+		() => ({ text: "SUMMARY" }),
+		() => ({ tool: "edit", args: { path: file, edits: [{ oldText: "alpha", newText: "beta" }] } }),
+		() => ({ tool: "read", args: { path: file } }),
+		() => ({ tool: "edit", args: { path: file, edits: [{ oldText: "alpha", newText: "beta" }] } }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	// Keep almost nothing, so the compaction has the read to summarize.
+	writeFileSync(join(agent.agentDir, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
+	const pi = startMypi({ agent });
+	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("read the notes", 60_000);
+	const compacted = await pi.request({ type: "compact" }, 60_000);
+	assert.ok(compacted.summary?.includes("SUMMARY"), JSON.stringify(compacted));
+	const calls = toolCalls(await pi.prompt("now change it", 60_000));
+	assert.deepEqual(calls.map((call) => [call.name, call.isError]), [["edit", true], ["read", false], ["edit", false]]);
+	assert.equal(lastToolResult(model.requests[4]), guardTexts.notRead(file, "edit"));
+	assert.equal(readFileSync(file, "utf8"), "beta\n");
+});

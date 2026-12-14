@@ -70,6 +70,11 @@ export class FileVersions {
 		if (current && start !== undefined && this.seen.get(current.key) !== current.version) this.seen.set(current.key, start);
 	}
 
+	/** Forgets every version: the reads are no longer in the model's context. */
+	clear(): void {
+		this.seen.clear();
+	}
+
 	/** Why `tool` may not change `path` now, or undefined when it may (a new file needs no read). */
 	check(path: string, tool: "edit" | "write"): string | undefined {
 		const current = versionOf(path);
@@ -99,6 +104,11 @@ export default function (pi: ExtensionAPI) {
 		const reason = versions.check(path, event.toolName);
 		if (reason) return { block: true, reason };
 	});
+
+	// A compaction replaces the reads with a summary, and /tree can move to before them: the model no
+	// longer has the files' text, so it reads them again before it changes them.
+	pi.on("session_compact", () => versions.clear());
+	pi.on("session_tree", () => versions.clear());
 
 	pi.on("tool_result", (event, ctx) => {
 		const start = before.get(event.toolCallId);
