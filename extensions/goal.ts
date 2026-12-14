@@ -30,6 +30,8 @@ import {
 
 /** How long `/goal` in print or JSON mode waits for its run to start before reporting a failure. */
 const START_MS = 10_000;
+/** How soon after an aborted run a command's own event shows the abort was the command's, not Esc. */
+const COMMAND_ABORT_MS = 2000;
 
 const UpdateParams = Type.Object({
 	status: StringEnum(["complete", "blocked", "paused"] as const, { description: "complete, blocked or paused." }),
@@ -60,6 +62,10 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	// Whether a run is going (from agent_start to agent_settled), and whether one started since `/goal`.
 	let running = false;
 	let started = false;
+	// The pause an aborted run in the TUI made, until a command's own event undoes it or the next run starts.
+	let escPause: { goal: Goal; at: number } | undefined;
+	// When this session's shutdown began (tasks.ts's first shutdown handler says).
+	let shutdownAt: number | undefined;
 	// Background commands and the model's schedules already named to the model for this goal: a server or
 	// watcher never ends, so the loop names them once, then waits for them (the status line says so).
 	const named = new Set<string>();
@@ -204,6 +210,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	};
 
 	pi.on("session_start", (event, startCtx) => {
+		shutdownAt = undefined;
+		escPause = undefined;
 		enabled = !host.child();
 		if (!enabled) return;
 		register();
@@ -237,6 +245,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	pi.on("agent_start", () => {
 		running = true;
 		started = true;
+		// A run after the Esc: the pause stands.
+		escPause = undefined;
 		if (waiting.length) {
 			waiting = [];
 			status();
@@ -289,6 +299,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 
 	// Esc in the TUI pauses the goal: the user stopped the run. Elsewhere an abort leaves it active (an RPC
 	// host pauses explicitly; Pi aborts on its own shutdown, which must not pause a goal the host will resume).
+	// The TUI also aborts a run for /compact, a session switch, /fork, /tree and quitting, each followed at
+	// once by its own event: that undoes the pause.
 	pi.on("agent_settled", (event, settledCtx) => {
 		running = false;
 		if (!enabled) return;
@@ -296,10 +308,27 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		goal = restoreGoal(settledCtx.sessionManager.getBranch() as any[]);
 		status();
 		if (!event.aborted || settledCtx.mode !== "tui" || goal?.status !== "active") return;
+		const active = goal;
 		save(withStatus(goal, "paused", "paused by Esc", Date.now()));
+		escPause = { goal: active, at: Date.now() };
 	});
+	for (const event of ["session_before_compact", "session_before_switch", "session_before_fork", "session_before_tree", "session_shutdown"] as const) {
+		pi.on(event as any, () => {
+			const pause = escPause;
+			escPause = undefined;
+			// A shutdown is timed from its start (slower handlers, stopping subagents, run before this one).
+			const at = event === "session_shutdown" ? (shutdownAt ?? Date.now()) : Date.now();
+			if (!enabled || !pause || at - pause.at > COMMAND_ABORT_MS) return;
+			if (goal?.goalId !== pause.goal.goalId || goal.status !== "paused" || goal.reason !== "paused by Esc") return;
+			save(withStatus(goal, "active", undefined, Date.now()));
+		});
+	}
 
 	return {
+		/** The session's shutdown has begun. */
+		shuttingDown: () => {
+			shutdownAt = Date.now();
+		},
 		/** The active goal's objective, for the note after a compaction (compaction.ts). */
 		objective: () => (enabled && goal?.status === "active" ? goal.objective : undefined),
 		/**
