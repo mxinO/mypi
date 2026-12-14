@@ -64,10 +64,10 @@ Design and rules: [DESIGN.md](DESIGN.md).
 mypi installs with Pi's own package manager, pinned to a release tag:
 
 ```sh
-pi install git:github.com/mxinO/mypi@v0.3.1
+pi install git:github.com/mxinO/mypi@v0.3.2
 ```
 
-While the repository is private, use the SSH form, `git:git@github.com:mxinO/mypi@v0.3.1`.
+While the repository is private, use the SSH form, `git:git@github.com:mxinO/mypi@v0.3.2`.
 
 Needs Node >= 22.19 and Pi 1.10.0 (the version the tests run on). Pi clones the repository to
 `~/.pi/agent/git/github.com/mxinO/mypi`, installs its dependencies and adds the source to
