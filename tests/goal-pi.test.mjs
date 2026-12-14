@@ -134,3 +134,49 @@ test("a continuation lap's message carries its lap number, so a host can tell la
 	const laps = entries.filter((entry) => entry.type === "custom_message" && entry.customType === "mypi-goal-message").map((entry) => entry.details?.lap);
 	assert.deepEqual(laps, [undefined, 1], "the first announcement has no lap; the continuation is lap 1");
 });
+
+test("with MYPI_GOAL_LAP_RUNS=1 each lap is a run of its own, started by its continuation message", async () => {
+	const model = await fakeModel([
+		() => ({ text: "working on it" }),
+		() => ({ tool: "goal_update", args: { status: "complete", summary: "done, checked" } }),
+		() => ({ text: "goal done" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	const pi = startMypi({ agent, env: { MYPI_GOAL_LAP_RUNS: "1" } });
+	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.request({ type: "prompt", message: "/goal write the report" });
+	await pi.prompt("go", 60_000);
+	const deadline = Date.now() + 30_000;
+	const settled = () => pi.events.filter((event) => event.type === "agent_settled");
+	while (settled().length < 2 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
+	await new Promise((done) => setTimeout(done, 1_000));
+	assert.equal(model.requests.length, 3, "one lap ran");
+	assert.equal(settled().length, 2, "the first run settled, then the lap ran as a second run");
+	const second = pi.events.findIndex((event) => event.type === "agent_settled");
+	const lapStart = pi.events.slice(second).find((event) => event.type === "message_end" && event.message?.role === "custom");
+	assert.equal(lapStart?.message?.customType, "mypi-goal-message");
+	assert.equal(lapStart?.message?.details?.lap, 1);
+	assert.equal(lastToolResult(model.requests[2]), goalTexts.marked("complete"));
+});
+
+test("with MYPI_GOAL_LAP_RUNS=1 an aborted run starts no lap", async () => {
+	const model = await fakeModel([
+		() => ({ tool: "bash", args: { command: "sleep 20" } }),
+		() => ({ text: "should not run" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	const pi = startMypi({ agent, env: { MYPI_GOAL_LAP_RUNS: "1" } });
+	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.request({ type: "prompt", message: "/goal write the report" });
+	await pi.request({ type: "prompt", message: "go" });
+	const deadline = Date.now() + 30_000;
+	while (!pi.events.some((event) => event.type === "tool_execution_start") && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
+	await pi.request({ type: "abort" });
+	await new Promise((done) => setTimeout(done, 2_000));
+	assert.equal(model.requests.length, 1, "no lap after the abort");
+	assert.equal(pi.events.filter((event) => event.type === "agent_settled").length, 1);
+});

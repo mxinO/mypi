@@ -29,6 +29,9 @@ import {
 	withStatus,
 } from "./goal-core.ts";
 
+/** An RPC host that wants each lap as a run of its own (QiYan reports each as a turn) sets this. */
+const LAP_RUNS = process.env.MYPI_GOAL_LAP_RUNS === "1";
+
 /** How long `/goal` in print or JSON mode waits for its run to start before reporting a failure. */
 const START_MS = 10_000;
 /** How soon after an aborted run a command's own event shows the abort was the command's, not Esc. */
@@ -62,6 +65,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	let announcedGoalId: string | undefined;
 	// Whether a run is going (from agent_start to agent_settled), and whether one started since `/goal`.
 	let running = false;
+	/** Under LAP_RUNS: the lap the boundary decided on, started once the run settles. */
+	let nextLap: { goalId: string; laps: number; text: string } | undefined;
 	let started = false;
 	// The pause an aborted run in the TUI made, until a command's own event undoes it or the next run starts.
 	let escPause: { goal: Goal; at: number } | undefined;
@@ -306,6 +311,11 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		goal = next;
 		status();
 		const text = [goalTexts.continuation(next), unnamed.length && goalTexts.stillRunning(unnamed), unnamedScheduled.length && goalTexts.scheduled(unnamedScheduled)].filter(Boolean).join("\n\n");
+		if (LAP_RUNS) {
+			// The run ends here; agent_settled starts the lap as a run of its own, unless the run was aborted.
+			nextLap = { goalId: next.goalId, laps: next.laps, text };
+			return { entries: [...event.entries, { type: "custom", customType: GOAL_KIND, data: next }] };
+		}
 		return {
 			entries: [
 				...event.entries,
@@ -322,10 +332,19 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	// once by its own event: that undoes the pause.
 	pi.on("agent_settled", (event, settledCtx) => {
 		running = false;
+		const lapRun = nextLap;
+		nextLap = undefined;
 		if (!enabled) return;
 		// The boundary changed the goal before Pi committed its entries; the file is what counts.
 		goal = restoreGoal(settledCtx.sessionManager.getBranch() as any[]);
 		status();
+		if (lapRun && !event.aborted && goal?.status === "active" && goal.goalId === lapRun.goalId && goal.laps === lapRun.laps) {
+			pi.sendMessage(
+				{ customType: MESSAGE_KIND, content: lapRun.text, display: false, details: { goalId: lapRun.goalId, lap: lapRun.laps } },
+				{ triggerTurn: true },
+			);
+			return;
+		}
 		if (!event.aborted || settledCtx.mode !== "tui" || goal?.status !== "active") return;
 		const active = goal;
 		save(withStatus(goal, "paused", "paused by Esc", Date.now()));
