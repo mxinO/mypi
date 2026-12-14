@@ -421,7 +421,8 @@ export class Agents {
 		await session?.dispose().catch(() => {});
 		this.queue.release();
 		record.file = session?.file() ?? record.file;
-		const kept = session ? await this.backend.finish(record).catch(() => undefined) : undefined;
+		// Also after a failed start: the worktree may have been made before the failure.
+		const kept = await this.backend.finish(record).catch(() => undefined);
 		this.settle(live, outcome, kept, session !== undefined);
 	}
 

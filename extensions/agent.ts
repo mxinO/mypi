@@ -373,6 +373,8 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 	}
 
 	async function finish(record: ChildRecord): Promise<string | undefined> {
+		// A fork's starting conversation is needed until its session holds it.
+		if (memory.has(record.id) || (record.file && existsSync(record.file))) seeds.delete(record.id);
 		const tree = record.worktree;
 		if (!tree || !existsSync(tree.path)) return undefined;
 		const [status, head] = await Promise.all([git(tree.path, ["status", "--porcelain=v1", "-uall"]), git(tree.path, ["rev-parse", "HEAD"])]);

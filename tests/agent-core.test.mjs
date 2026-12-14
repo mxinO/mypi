@@ -56,7 +56,7 @@ class FakeSession {
 	}
 }
 
-function harness({ limit = 4, open } = {}) {
+function harness({ limit = 4, open, finish } = {}) {
 	const sessions = [];
 	const notes = [];
 	const saved = [];
@@ -74,7 +74,7 @@ function harness({ limit = 4, open } = {}) {
 			sessions.push(session);
 			return session;
 		},
-		finish: async () => undefined,
+		finish: finish ?? (async () => undefined),
 		notify: (note) => (staleCheck(), notes.push(note)),
 		persist: (record) => (staleCheck(), saved.push({ ...record })),
 		changed: () => staleCheck(),
@@ -114,6 +114,14 @@ test("a model error and a failed start are reported as failures", async () => {
 	await settle();
 	assert.equal(broken.agents.get("a1").status, "failed");
 	assert.match(broken.notes[0].text, /failed: could not start: unknown model x\/y\./);
+
+	// A worktree made before the start failed is cleaned up, or reported when kept.
+	const finished = [];
+	const tree = harness({ open: async () => Promise.reject(new Error("unknown model x/y")), finish: async (record) => (finished.push(record.id), "KEPT") });
+	tree.agents.start(tree.record("a1"));
+	await settle();
+	assert.deepEqual(finished, ["a1"]);
+	assert.match(tree.notes[0].text, /KEPT/);
 });
 
 test("a stop by the parent is confirmed by task_stop alone; by the user, by a notification", async () => {
