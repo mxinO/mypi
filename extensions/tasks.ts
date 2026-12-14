@@ -263,12 +263,18 @@ export default function (pi: ExtensionAPI) {
 		for (const each of signals) process.on(each, onSignal);
 		// A child's wait ends when its parent stops or interrupts it (its own messages wait for its next
 		// run), or steers a message in (Pi continues with it).
-		if (parentWait) parentWait.wake = () => wake();
+		if (parentWait) {
+			parentWait.wake = () => wake();
+			parentWait.waiting = Date.now();
+		}
 		try {
 			while (!aborted() && !ctx.hasPendingMessages() && !printQueue.length && active()) await new Promise<void>((done) => (wake = done));
 		} finally {
 			for (const each of signals) process.off(each, onSignal);
-			if (parentWait) parentWait.wake = () => {};
+			if (parentWait) {
+				parentWait.wake = () => {};
+				parentWait.waiting = undefined;
+			}
 			wake = () => {};
 		}
 		if (aborted()) return cut();

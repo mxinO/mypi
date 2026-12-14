@@ -206,7 +206,7 @@ test("a subagent waiting for its background command reads a message, and can be 
 		parent: [
 			() => ({ tool: "agent", args: { description: "waiter", prompt: "CHILD-WAIT: start it and wait." } }),
 			() => ({ text: "started" }),
-			() => ({ tool: "agent_send", args: { id: "a1", message: "STEER-NOW" } }),
+			() => ({ tool: "agent_send", args: { id: "a1", message: "/tmp/STEER-NOW is the path; a leading slash is text" } }),
 			() => ({ text: "steered" }),
 			() => ({ tool: "agent_send", args: { id: "a1", message: "PING-NOW", interrupt: true } }),
 			() => ({ text: "sent" }),

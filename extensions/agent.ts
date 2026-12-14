@@ -330,9 +330,10 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				return session.prompt(line, { expandPromptTemplates: false });
 			},
 			steer: async (line) => {
-				// Pi's steer expands commands; such a message waits for the next prompt instead.
-				if (line.startsWith("/")) throw new Error("command-like message");
-				await session.steer(line);
+				// Pi's steer expands commands and templates: a leading "/" is the parent's text, queued as it is
+				// (Pi's own unexpanded queue; Pi is pinned, see package.json).
+				if (line.startsWith("/")) await (session as any)._queueSteer(line);
+				else await session.steer(line);
 				// A child waiting for its commands reads it now.
 				childWaits.get(sessionManager.getSessionId())?.wake();
 			},
@@ -365,6 +366,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					}
 				);
 			},
+			waiting: () => childWaits.get(sessionManager.getSessionId())?.waiting,
 			file: () => (file && existsSync(file) ? file : undefined),
 			dispose: () => runtime.dispose(),
 		};

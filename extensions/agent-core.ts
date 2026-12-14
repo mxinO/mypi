@@ -49,6 +49,8 @@ export interface Session {
 	/** Takes the messages still queued in the session. */
 	drain(): string[];
 	last(): Last | undefined;
+	/** Since when the run has waited for its own background commands, while it does. */
+	waiting?(): number | undefined;
 	file(): string | undefined;
 	dispose(): Promise<void>;
 }
@@ -95,6 +97,8 @@ interface Live {
 	lastAt: number;
 	idleNoted: boolean;
 	toolNoted: boolean;
+	/** The child's wait for its own background commands that tick last saw, by its start. */
+	waitSince?: number;
 	stalls: number;
 	usage?: any;
 }
@@ -249,7 +253,18 @@ export class Agents {
 		for (const live of this.live.values()) {
 			if (live.record.status !== "running" || !live.session) continue;
 			const who = name(live.record.id, live.record.label);
-			const oldest = [...live.tools.values()].sort((a, b) => a.since - b.since)[0];
+			// Waiting for its own background commands is like running a tool, not like being idle: each
+			// wait may get its notice, and the end of one is activity.
+			const waiting = live.session.waiting?.();
+			if (waiting !== live.waitSince) {
+				if (waiting !== undefined) live.toolNoted = false;
+				else {
+					live.lastAt = now;
+					live.idleNoted = false;
+				}
+				live.waitSince = waiting;
+			}
+			const oldest = [...live.tools.values()].sort((a, b) => a.since - b.since)[0] ?? (waiting === undefined ? undefined : { tool: "its background commands", since: waiting });
 			let text: string | undefined;
 			if (oldest) {
 				if (!live.toolNoted && now - oldest.since >= TOOL_MINUTES * MINUTE) {

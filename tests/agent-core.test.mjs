@@ -35,6 +35,9 @@ class FakeSession {
 	async steer(text) {
 		this.queue.push(text);
 	}
+	waiting() {
+		return this.waitingSince;
+	}
 	async abort() {
 		this.done?.(this.abortAs ?? { final: false, stopReason: "aborted", text: "" });
 	}
@@ -261,6 +264,29 @@ test("stall notices: one for an idle child, one for a long tool call, again only
 	h.clock(IDLE_MINUTES * 60_000);
 	h.agents.tick();
 	assert.equal(h.notes.length, 3, "new activity re-arms the idle notice");
+});
+
+test("a child waiting for its own background commands is not idle: it gets the long-tool notice", async () => {
+	const h = harness();
+	h.agents.start(h.record("a1"));
+	await settle();
+	h.sessions[0].waitingSince = 0;
+	h.clock(IDLE_MINUTES * 60_000);
+	h.agents.tick();
+	assert.equal(h.notes.length, 0, "no idle notice while it waits");
+	h.clock(TOOL_MINUTES * 60_000);
+	h.agents.tick();
+	assert.equal(h.notes.length, 1);
+	assert.match(h.notes[0].text, /has been running its background commands for 30 minutes/);
+	// The wait ends (a message woke it): that is activity, not ten idle minutes.
+	h.sessions[0].waitingSince = undefined;
+	h.agents.tick();
+	assert.equal(h.notes.length, 1);
+	// A new wait gets its own notice.
+	h.sessions[0].waitingSince = IDLE_MINUTES * 60_000 + TOOL_MINUTES * 60_000;
+	h.clock(TOOL_MINUTES * 60_000);
+	h.agents.tick();
+	assert.equal(h.notes.length, 2);
 });
 
 test("usage is summed per run and reported once", async () => {

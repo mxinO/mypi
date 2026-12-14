@@ -77,6 +77,8 @@ export interface ChildWait {
 	aborted: boolean;
 	/** An abort ended or skipped the wait while commands ran: the answer before it is not final. */
 	cut: boolean;
+	/** Since when the run has waited for its own background commands, while it does. */
+	waiting?: number;
 	wake(): void;
 }
 
