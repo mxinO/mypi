@@ -89,7 +89,8 @@ export default function (pi: ExtensionAPI) {
 				wake();
 				return;
 			}
-			if (quiet.delete(note.key.split(":")[0] ?? "")) {
+			// A stall note is not the end: it must not use up the stop's entry.
+			if (!note.key.includes(":stall:") && quiet.delete(note.key.split(":")[0] ?? "")) {
 				pending.set(note.key, { note, tries: MAX_WAKES });
 				pi.sendMessage({ customType: KIND, content: note.text, display: true, details: { key: note.key } }, { deliverAs: "nextTurn" });
 				return;
