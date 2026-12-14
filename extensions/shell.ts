@@ -6,20 +6,21 @@
 //
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
-import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import type { BashOperations, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { BashOperations, ExtensionAPI, ExtensionContext, TruncationResult } from "@earendil-works/pi-coding-agent";
 import { createBashToolDefinition, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliPath } from "./agent-helpers.ts";
-import { BASH_NOTE, type Exit, headAndTail, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
+import { BASH_NOTE, CAP_BYTES, capOutput, type Exit, headAndTail, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
 import { snapshotFunctions, withFunctions } from "./shell-snapshot.ts";
 import { prepareTty, type TtyRun, ttyUnavailable } from "./tty.ts";
 
 // Pi's description says it keeps the last lines; mypi keeps the first and the last (headAndTail).
 const PI_TRUNCATION = "Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file.";
-const TRUNCATION = "Output over 2000 lines or 50KB keeps up to 1000 lines or 25KB from each end, whichever is less, and the whole output is saved to a file the result names.";
+const TRUNCATION = "Output over 2000 lines or 16KB keeps up to 1000 lines or 8KB from each end, whichever is less, and the whole output is saved to a file the result names.";
 
 /** Output a foreground command keeps in memory, so a moved command's file starts with it. */
 const KEEP_BYTES = 1024 * 1024;
@@ -239,13 +240,44 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					if (shells.get(id)?.status !== "running") return text(`Ran ${id} in a terminal; its output is in ${file}.\n\n${first}`);
 					return text(`Started background command ${id} in a terminal; type into it with task_send. Its output is written to ${file}, and a message reports when it ends.\n\n${first}`);
 				};
+				// The whole of an output too long to keep, beside the session's other output files.
+				const save = (output: string) => {
+					const file = join(outputDir(ctx), `bash-${randomBytes(8).toString("hex")}.log`);
+					writeFileSync(file, output, { mode: 0o600, flag: "wx" });
+					return file;
+				};
+				// Pi's cut when Pi made one; otherwise mypi's own.
+				const cutMessage = (text: string) => {
+					const fromPi = headAndTail(text);
+					return fromPi !== text ? fromPi : (capOutput(text, save)?.text ?? text);
+				};
 				try {
 					const result = await definition.execute(toolCallId, input, signal, onUpdate, ctx);
 					if (!started) {
 						const first = result.content[0];
+						if (first?.type !== "text") return result;
+						const withText = (text: string, details = result.details) => ({ ...result, content: [{ ...first, text }, ...result.content.slice(1)], details });
 						const savedTo = (result.details as { fullOutputPath?: string } | undefined)?.fullOutputPath;
-						if (first?.type === "text" && savedTo) return { ...result, content: [{ ...first, text: headAndTail(first.text, savedTo) }, ...result.content.slice(1)] };
-						return result;
+						if (savedTo) return withText(headAndTail(first.text, savedTo));
+						const exitCode = (result as { structuredContent?: { exit_code?: number } }).structuredContent?.exit_code;
+						const status = !result.isError ? "" : exitCode !== undefined ? `Command exited with code ${exitCode}` : undefined;
+						const capped = capOutput(first.text, save, status);
+						if (!capped) return result;
+						// Pi's own shape, so its TUI hides the note and shows the file in its warning.
+						const truncation: TruncationResult = {
+							content: capped.text,
+							truncated: true,
+							truncatedBy: "bytes",
+							totalLines: capped.totalLines,
+							totalBytes: capped.totalBytes,
+							outputLines: capped.outputLines,
+							outputBytes: Buffer.byteLength(capped.text),
+							lastLinePartial: false,
+							firstLineExceedsLimit: false,
+							maxLines: 2000,
+							maxBytes: CAP_BYTES,
+						};
+						return withText(capped.text, { ...(result.details ?? {}), truncation, fullOutputPath: capped.file });
 					}
 					return startedText(started);
 				} catch (error) {
@@ -253,7 +285,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					if (started) return startedText(started);
 					// An abort or a timeout: Pi's error carries the output.
 					if (!(error instanceof Moved)) {
-						const message = error instanceof Error ? headAndTail(error.message) : undefined;
+						const message = error instanceof Error ? cutMessage(error.message) : undefined;
 						throw message !== undefined && message !== (error as Error).message ? new Error(message) : error;
 					}
 					return text(

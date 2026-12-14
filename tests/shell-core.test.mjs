@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { cleaner, headAndTail, labelOf, OUTPUT_LIMIT, Shells, tailOf } from "../extensions/shell-core.ts";
+import { CAP_BYTES, capOutput, cleaner, headAndTail, labelOf, OUTPUT_LIMIT, Shells, tailOf } from "../extensions/shell-core.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "mypi-shell-core-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -264,24 +264,24 @@ test("a long result keeps its first and last lines, with the middle named, and i
 		return path;
 	};
 	try {
-		const lines = Array.from({ length: 5000 }, (_, i) => `line ${i + 1}`);
+		const lines = Array.from({ length: 5000 }, (_, i) => `${i + 1}`);
 		const file = write(`${lines.join("\n")}\n`);
 		const pi = `${lines.slice(3000).join("\n")}\n\n[Showing lines 3001-5000 of 5000. Full output: ${file}]\n\nCommand exited with code 1`;
 		const text = headAndTail(pi);
-		assert.ok(text.startsWith("line 1\nline 2\n"), text.slice(0, 40));
-		assert.ok(text.includes("line 1000\n\n(lines 1001-4000 of 5000 omitted)\n\nline 4001\n"));
-		assert.ok(!text.includes("line 1001\n") && !text.includes("line 4000\n"));
-		assert.ok(text.endsWith(`line 5000\n\n[Lines 1001-4000 of 5000 omitted above. Full output: ${file}]\n\nCommand exited with code 1`), text.slice(-120));
+		assert.ok(text.startsWith("1\n2\n"), text.slice(0, 40));
+		assert.ok(text.includes("\n1000\n\n(lines 1001-4000 of 5000 omitted)\n\n4001\n"));
+		assert.ok(!text.includes("\n1001\n") && !text.includes("\n4000\n"));
+		assert.ok(text.endsWith(`\n5000\n\n[Lines 1001-4000 of 5000 omitted above. Full output: ${file}]\n\nCommand exited with code 1`), text.slice(-120));
 		assert.equal(text.indexOf(file), text.lastIndexOf(file), "the file is named once, in the last note");
 
-		// Cut by bytes: each half holds 25KB of whole lines.
+		// Cut by bytes: each half holds 8KB of whole lines.
 		const wide = Array.from({ length: 400 }, (_, i) => `${String(i + 1).padStart(4, "0")} ${"x".repeat(195)}`);
 		const wideFile = write(`${wide.join("\n")}\n`);
 		const cut = headAndTail(`...\n\n[Showing lines 145-400 of 400 (50.0KB limit). Full output: ${wideFile}]`);
 		const kept = cut.split("\n").filter((line) => / x+$/.test(line));
 		// 201 bytes a line with its newline.
-		assert.equal(kept.length, 2 * Math.floor((25 * 1024) / 201));
-		assert.ok(cut.startsWith("0001 ") && cut.includes(`0400 ${"x".repeat(195)}\n\n[Lines 128-273 of 400 omitted above.`));
+		assert.equal(kept.length, 2 * Math.floor((8 * 1024) / 201));
+		assert.ok(cut.startsWith("0001 ") && cut.includes(`0400 ${"x".repeat(195)}\n\n[Lines 41-360 of 400 omitted above.`));
 		assert.ok(kept.every((line) => line.length === 200), "no cut line");
 
 		// A note-like line inside the output is not Pi's note: only the one ending the text counts.
@@ -289,7 +289,7 @@ test("a long result keeps its first and last lines, with the middle named, and i
 		const quoted = `x\n\n[Showing lines 1-2 of 3000. Full output: ${decoy}]\nmore output`;
 		assert.equal(headAndTail(quoted), quoted);
 		const both = `${quoted}\n\n[Showing lines 3001-5000 of 5000. Full output: ${file}]`;
-		assert.ok(headAndTail(both).startsWith("line 1\n") && !headAndTail(both).includes("SECRET"));
+		assert.ok(headAndTail(both).startsWith("1\n2\n") && !headAndTail(both).includes("SECRET"));
 		assert.equal(headAndTail(both, decoy), both, "the file must be the one Pi saved");
 		// Only Pi's own temp files are read.
 		const other = join(dir, "other.log");
@@ -297,12 +297,57 @@ test("a long result keeps its first and last lines, with the middle named, and i
 		const foreign = `x\n\n[Showing lines 1-2 of 3000. Full output: ${other}]`;
 		assert.equal(headAndTail(foreign), foreign);
 
-		// Not Pi's line or byte note (one very long line), or a file gone: unchanged.
-		const partial = "...\n\n[Showing last 50.0KB of line 1 (line is 2.0MB). Full output: /tmp/x]";
-		assert.equal(headAndTail(partial), partial);
+		// One very long line: its first and last bytes.
+		const long = write("ab".repeat(100_000));
+		const partial = headAndTail(`${"b".repeat(100)}\n\n[Showing last 50.0KB of line 1 (line is 195.3KB). Full output: ${long}]\n\nCommand aborted`);
+		assert.ok(partial.startsWith("ab".repeat(4096)), partial.slice(0, 20));
+		assert.ok(partial.endsWith(`\n\n[Bytes 8193-191808 of 200000 omitted above. Full output: ${long}]\n\nCommand aborted`), partial.slice(-120));
+		assert.ok(Buffer.byteLength(partial) < CAP_BYTES + 300);
+		// A note not from Pi's temp files, or a file gone: unchanged.
+		const unsaved = "...\n\n[Showing last 50.0KB of line 1 (line is 2.0MB). Full output: /tmp/x]";
+		assert.equal(headAndTail(unsaved), unsaved);
 		const gone = `x\n\n[Showing lines 2-3 of 3000. Full output: ${piFile()}]`;
 		assert.equal(headAndTail(gone), gone);
 	} finally {
 		for (const path of made) rmSync(path, { force: true });
 	}
+});
+
+test("a result Pi kept whole but over 16KB keeps its two ends, with the whole output saved", () => {
+	const saved = [];
+	const save = (output) => {
+		saved.push(output);
+		return "/out/bash-1.log";
+	};
+	const pad = (n) => String(n).padStart(40, "0");
+	const output = Array.from({ length: 1000 }, (_, i) => pad(i + 1)).join("\n") + "\n";
+	const kept = Math.floor((8 * 1024) / 41);
+
+	// A failed command: its status stays last, and is not part of the saved output.
+	const cut = capOutput(`${output}\n\nCommand exited with code 2`, save, "Command exited with code 2");
+	assert.equal(saved[0], output);
+	assert.ok(cut.text.startsWith(`${pad(1)}\n`));
+	assert.ok(cut.text.endsWith(`${pad(1000)}\n\n[Lines ${kept + 1}-${1000 - kept} of 1000 omitted above. Full output: /out/bash-1.log]\n\nCommand exited with code 2`), cut.text.slice(-160));
+	assert.deepEqual([cut.file, cut.totalLines, cut.outputLines, cut.totalBytes], ["/out/bash-1.log", 1000, 2 * kept, output.length]);
+	assert.ok(Buffer.byteLength(cut.text) <= CAP_BYTES + 200);
+
+	// A succeeded command: a last line shaped like a status is output, so it is saved with the rest.
+	const quoted = `${output}\nCommand aborted`;
+	assert.ok(capOutput(quoted, save, "").text.endsWith(`${pad(1000)}\n\nCommand aborted\n\n[Lines 200-801 of 1002 omitted above. Full output: /out/bash-1.log]`));
+	assert.equal(saved.at(-1), quoted);
+
+	// A thrown error (an abort or a timeout): its status line is found by its shape.
+	const aborted = capOutput(`${output}\n\nCommand timed out after 5 seconds`, save);
+	assert.equal(saved.at(-1), output);
+	assert.ok(aborted.text.endsWith("omitted above. Full output: /out/bash-1.log]\n\nCommand timed out after 5 seconds"));
+
+	// Short enough, or not saved: nothing to do.
+	assert.equal(capOutput("ok\n", save), undefined);
+	assert.equal(capOutput(output.slice(0, CAP_BYTES), save), undefined);
+	assert.equal(
+		capOutput(output, () => {
+			throw new Error("disk full");
+		}),
+		undefined,
+	);
 });

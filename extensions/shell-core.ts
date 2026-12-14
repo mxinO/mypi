@@ -50,28 +50,74 @@ export const BASH_NOTE = ` Set run_in_background to start a command and return a
 
 export const OUTPUT_LIMIT = 20 * 1024 * 1024;
 
-// A long foreground result keeps its start and its end, like Codex, within Pi's own budget (2000 lines
-// or 50KB): half for each. Pi keeps only the end, which loses the command's first error or the header
-// of a table.
+// A long foreground result keeps its start and its end, like Codex: up to 1000 lines or 8KB from each
+// end, whichever is less, so one command costs the context at most about 16KB. Pi keeps the last 2000
+// lines or 50KB, which loses the command's first error or the header of a table and fills a small window.
 const HALF_LINES = 1000;
-const HALF_BYTES = 25 * 1024;
+const HALF_BYTES = 8 * 1024;
+/** Output longer than this (or than Pi's 2000 lines, which Pi cuts) keeps only its two ends. */
+export const CAP_BYTES = 2 * HALF_BYTES;
 /**
  * Pi's note on a truncated result: the lines shown, the total, and the file with the whole output. It
  * ends the text, but for one status line (an exit code, an abort, a timeout), so a note-like line in
- * the output itself is never taken for it.
+ * the output itself is never taken for it. One very long line has its own note, naming the line.
  */
-const PI_TRUNCATED = /\n\n\[Showing lines \d+-\d+ of (\d+)(?: \([^)\n]*\))?\. Full output: ([^\n]+?)\](\n\n[^\n]*)?$/;
+const PI_TRUNCATED =
+	/\n\n\[Showing (?:lines \d+-\d+ of (\d+)(?: \([^)\n]*\))?|last [^\]\n]* of line (\d+) \(line is [^)\n]*\))\. Full output: ([^\n]+?)\](\n\n[^\n]*)?$/;
+/** The status line Pi ends a failed, aborted or timed-out result with. */
+const PI_STATUS = /\n\n(Command (?:exited with code -?\d+|aborted|timed out after [^\n]*|terminated without an exit code))$/;
+
+/** What the TUI needs to hide the note and show its own warning (Pi's bash details). */
+export interface Cut {
+	text: string;
+	file: string;
+	totalBytes: number;
+	totalLines: number;
+	outputLines: number;
+}
 
 /**
- * A truncated bash result with its first and last lines in place of Pi's last ones. Text that Pi did
- * not cut by lines or bytes (one very long line, or a full output that could not be saved) is returned
- * as it is, as is everything after Pi's note (the exit status).
+ * The first and last lines of an output of `size` bytes and `total` lines, read through `read`, with a
+ * last note naming `file`. Whole lines only: a cut line at the inner edge of either half is dropped. An
+ * output whose ends are each one line longer than a half keeps its first and last bytes instead.
+ * Nothing when the two ends cover it all.
+ */
+function cut(size: number, total: number, read: (start: number, length: number) => string, file: string, status: string): Cut | undefined {
+	if (size <= CAP_BYTES && total <= 2 * HALF_LINES) return undefined;
+	let head = read(0, Math.min(HALF_BYTES, size)).split("\n");
+	if (size > HALF_BYTES) head.pop();
+	head = head.slice(0, HALF_LINES);
+	let tail = read(Math.max(0, size - HALF_BYTES), Math.min(HALF_BYTES, size)).split("\n");
+	if (size > HALF_BYTES) tail.shift();
+	if (tail.at(-1) === "") tail.pop();
+	tail = tail.slice(-HALF_LINES);
+	// The file is named only in a last note shaped like Pi's, which Pi's TUI hides as its footer: it
+	// hides from the last "\n\n[" naming the file, so no other line may name it.
+	const omitted = total - head.length - tail.length;
+	if (head.length && tail.length && omitted > 0) {
+		const range = `lines ${head.length + 1}-${total - tail.length} of ${total}`;
+		const text = `${head.join("\n")}\n\n(${range} omitted)\n\n${tail.join("\n")}\n\n[${range[0]!.toUpperCase()}${range.slice(1)} omitted above. Full output: ${file}]${status}`;
+		return { text, file, totalBytes: size, totalLines: total, outputLines: head.length + tail.length };
+	}
+	if (size <= CAP_BYTES) return undefined;
+	// Lines too long to keep whole. A character cut at either edge is dropped.
+	const first = read(0, HALF_BYTES).replace(/�+$/, "");
+	const last = read(size - HALF_BYTES, HALF_BYTES).replace(/^�+/, "");
+	const range = `bytes ${HALF_BYTES + 1}-${size - HALF_BYTES} of ${size}`;
+	const text = `${first}\n\n(${range} omitted)\n\n${last.replace(/\n$/, "")}\n\n[${range[0]!.toUpperCase()}${range.slice(1)} omitted above. Full output: ${file}]${status}`;
+	return { text, file, totalBytes: size, totalLines: total, outputLines: first.split("\n").length + last.split("\n").length };
+}
+
+/**
+ * A result Pi truncated, with its first and last lines in place of Pi's last ones, read from the file
+ * Pi saved. A result Pi could not save is returned as it is, as is everything after Pi's note (the
+ * exit status).
  */
 export function headAndTail(text: string, savedTo?: string): string {
 	const match = PI_TRUNCATED.exec(text);
 	if (!match) return text;
-	const total = Number(match[1]);
-	const file = match[2]!;
+	const total = Number(match[1] ?? match[2]);
+	const file = match[3]!;
 	// Pi's own temp file only (`<tmpdir>/pi-bash-<16 hex>.log`), and the one it reported when it did.
 	if ((savedTo !== undefined && file !== savedTo) || dirname(file) !== tmpdir() || !/^pi-bash-[0-9a-f]{16}\.log$/.test(basename(file))) return text;
 	let fd: number | undefined;
@@ -82,26 +128,41 @@ export function headAndTail(text: string, savedTo?: string): string {
 			const buffer = Buffer.alloc(length);
 			return buffer.subarray(0, readSync(fd!, buffer, 0, length, start)).toString("utf8");
 		};
-		// Whole lines only: a cut line at the inner edge of either half is dropped.
-		let head = read(0, Math.min(HALF_BYTES, size)).split("\n");
-		if (size > HALF_BYTES) head.pop();
-		head = head.slice(0, HALF_LINES);
-		let tail = read(Math.max(0, size - HALF_BYTES), Math.min(HALF_BYTES, size)).split("\n");
-		if (size > HALF_BYTES) tail.shift();
-		if (tail.at(-1) === "") tail.pop();
-		tail = tail.slice(-HALF_LINES);
-		const omitted = total - head.length - tail.length;
-		if (omitted <= 0 || !head.length || !tail.length) return text;
-		const range = `lines ${head.length + 1}-${total - tail.length} of ${total}`;
-		// The file is named only in a last note shaped like Pi's, which Pi's TUI hides as its footer: it
-		// hides from the last "\n\n[" naming the file, so no other line may name it.
-		return `${head.join("\n")}\n\n(${range} omitted)\n\n${tail.join("\n")}\n\n[${range[0]!.toUpperCase()}${range.slice(1)} omitted above. Full output: ${file}]${match[3] ?? ""}`;
+		return cut(size, total, read, file, match[4] ?? "")?.text ?? text;
 	} catch {
 		return text;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
 	}
 }
+
+/**
+ * A result Pi kept whole (under its own 50KB) but longer than CAP_BYTES: its two ends, with the whole
+ * output saved by `save`, which returns the file. `exitStatus` is the status line Pi added, when the
+ * caller knows it (a returned result; "" for none); otherwise a last line shaped like one is taken for it.
+ * Nothing when the result is short enough or cannot be saved.
+ */
+export function capOutput(text: string, save: (output: string) => string, exitStatus?: string): Cut | undefined {
+	let output = text;
+	let status = "";
+	if (exitStatus === undefined) {
+		const match = PI_STATUS.exec(text);
+		if (match) [output, status] = [text.slice(0, match.index), `\n\n${match[1]}`];
+	} else if (exitStatus && text.endsWith(`\n\n${exitStatus}`)) {
+		[output, status] = [text.slice(0, -exitStatus.length - 2), `\n\n${exitStatus}`];
+	}
+	const bytes = Buffer.from(output, "utf8");
+	const total = output.split("\n").length - (output.endsWith("\n") ? 1 : 0);
+	if (bytes.length <= CAP_BYTES && total <= 2 * HALF_LINES) return undefined;
+	let file: string;
+	try {
+		file = save(output);
+	} catch {
+		return undefined;
+	}
+	return cut(bytes.length, total, (start, length) => bytes.subarray(start, start + length).toString("utf8"), file, status);
+}
+
 const TAIL_KEEP = 8 * 1024;
 // A failure's report shows its last lines; each is cut, so a long line (minified code, base64) cannot
 // crowd out the rest or fill the context.

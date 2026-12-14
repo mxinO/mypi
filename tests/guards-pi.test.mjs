@@ -81,6 +81,25 @@ test("a long bash result keeps its first and last lines; the description says so
 	assert.match(text, /\n5000\n\n\[Lines 1001-4000 of 5000 omitted above\. Full output: \S+pi-bash-[0-9a-f]{16}\.log\]\n\nCommand exited with code 3$/);
 	const bash = model.requests[0].tools.find((tool) => (tool.function?.name ?? tool.name) === "bash");
 	const description = bash.function?.description ?? bash.description;
-	assert.ok(description.includes("keeps up to 1000 lines or 25KB from each end"), description);
+	assert.ok(description.includes("keeps up to 1000 lines or 8KB from each end"), description);
 	assert.ok(!description.includes("truncated to last"));
+});
+
+test("a bash result over 16KB that Pi keeps whole is cut the same way, its whole output saved", async () => {
+	// 1000 lines of 41 bytes: under Pi's 2000 lines and 50KB, over mypi's 16KB.
+	const { model, pi } = await session([() => ({ tool: "bash", args: { command: "seq -f '%040g' 1 1000" } }), () => ({ text: "done" })]);
+	const calls = toolCalls(await pi.prompt("go", 60_000));
+	assert.deepEqual(calls.map((call) => [call.name, call.isError]), [["bash", false]]);
+	const text = lastToolResult(model.requests[1]);
+	const kept = Math.floor((8 * 1024) / 41);
+	const pad = (n) => String(n).padStart(40, "0");
+	assert.ok(text.startsWith(`${pad(1)}\n${pad(2)}\n`), text.slice(0, 90));
+	assert.ok(text.includes(`\n${pad(kept)}\n\n(lines ${kept + 1}-${1000 - kept} of 1000 omitted)\n\n${pad(1001 - kept)}\n`));
+	const match = /\n\[Lines \d+-\d+ of 1000 omitted above\. Full output: (\S+\/bash-[0-9a-f]{16}\.log)\]$/.exec(text);
+	assert.ok(match, text.slice(-160));
+	const { readFileSync } = await import("node:fs");
+	const saved = readFileSync(match[1], "utf8").split("\n");
+	assert.equal(saved.length, 1001);
+	assert.equal(saved[499], pad(500));
+	assert.ok(Buffer.byteLength(text) < 16 * 1024 + 200, String(Buffer.byteLength(text)));
 });
