@@ -1,5 +1,5 @@
 // Claude Code's read-before-edit check: `edit` and `write` refuse an existing file the model has not
-// read in this session, or one that changed after it last read or wrote it, so a change made from a
+// read in its current context (since the last compaction or /tree move), or one that changed after it last read or wrote it, so a change made from a
 // stale view does not undo someone else's work. Pi's own tools check neither.
 //
 // A file's version is its device, inode, size and modification time, as Pi's getFileRevision keeps
@@ -43,8 +43,8 @@ export function versionOf(path: string): { key: string; version: string } | unde
 export const guardTexts = {
 	notRead: (path: string, tool: "edit" | "write") =>
 		tool === "edit"
-			? `Blocked: ${path} has not been read in this session. Read it with the read tool before you edit it. Do not bypass this check.`
-			: `Blocked: ${path} already exists and has not been read in this session. Read it with the read tool before you overwrite it. Do not bypass this check.`,
+			? `Blocked: ${path} has not been read in your current context (a compaction or /tree move clears earlier reads). Read it with the read tool before you edit it. Do not bypass this check.`
+			: `Blocked: ${path} already exists and has not been read in your current context (a compaction or /tree move clears earlier reads). Read it with the read tool before you overwrite it. Do not bypass this check.`,
 	changed: (path: string) =>
 		`Blocked: ${path} changed since you last read, edited or wrote it (by one of your commands, another agent or the user). Read it again with the read tool, then apply your change to the current contents without undoing the other changes. Do not bypass this check.`,
 };

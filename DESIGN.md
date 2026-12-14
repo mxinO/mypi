@@ -214,7 +214,7 @@ Six small gaps, each closed as the references close it:
   request; it starts no run. Only the TUI: elsewhere an abort is a host's, a parent's
   `agent_send` interrupt or Pi's shutdown, as for goals.
 - **Read before edit** (`extensions/file-guard.ts`, no tokens until it blocks): Claude Code's
-  check. `edit` and `write` refuse an existing file not read in this session, or changed after the
+  check. `edit` and `write` refuse an existing file not read in the current context (since the last compaction or /tree move), or changed after the
   model last read or wrote it (device, inode, size and modification time, as Pi's own
   `getFileRevision`), so an edit from a stale view does not undo someone else's change. A read's
   version is taken before it runs, so a change made meanwhile is not taken as read. A new file
