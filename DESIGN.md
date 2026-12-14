@@ -317,7 +317,11 @@ and `/tasks`.
   naming the output file. A success says only that (the model reads the file if it needs more); a
   failure or timeout adds the last 10 lines, each cut to 160 characters so a long line cannot fill
   the context, marked as data from the command. A stop by `task_stop` is confirmed by its result
-  only.
+  only. Pi kills its commands when it exits, so a command still running at a restart is reported
+  as stopped. After a crash (SIGKILL, out of memory) one may survive, though it dies at its next
+  output, which nothing reads; the notice tells the model to check what it did before running it
+  again. mypi does not look for or kill survivors: a process id can be reused, and the session
+  may be open in another Pi.
 - **Output** is written as it arrives to `$TMPDIR/mypi-<uid>/<session id>/b<N>.log` (the parent
   must be a private directory of this user, or nothing starts): it serves this run, so it is left to
   the system's temporary-file cleanup, like Claude Code's. It is cleaned of terminal escapes, a
