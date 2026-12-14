@@ -330,8 +330,19 @@ export const shellNotes = {
 	failed: (who: string, error: string) => `[Background command ${who} could not run: ${error}.]`,
 	waiting: (whos: string[]) =>
 		`[Background command${whos.length === 1 ? "" : "s"} ${whos.join(", ")} ${whos.length === 1 ? "is" : "are"} still running, and this one-shot run waits until all have ended. Stop with task_stop any that will not end by itself or that you no longer need; the others report when they end.]`,
-	restart: (whos: string[]) =>
-		`[Background command${whos.length === 1 ? "" : "s"} ${whos.join(", ")} ${whos.length === 1 ? "was" : "were"} stopped when this session restarted and may have partly run. Run ${whos.length === 1 ? "it" : "one"} again only if the user still wants that work, after checking what it already did.]`,
+	// `file` is left out when the log is gone (a cleared /tmp).
+	restart: (stopped: { who: string; file?: string }[]) => {
+		const rerun = "only if the user still wants that work and it is safe to repeat, after checking what";
+		if (stopped.length === 1) {
+			const { who, file } = stopped[0]!;
+			const log = file ? `Its output before it stopped is in ${file}; the log may be incomplete and may not show every effect.` : "Its log is gone.";
+			return `[Background command ${who} was stopped when this session restarted and may have partly run. ${log} Run it again ${rerun} it already did.]`;
+		}
+		const logs = stopped.filter(({ file }) => file).length;
+		const caveat = logs > 1 ? "The logs may be incomplete and may not show every effect. " : logs === 1 ? "The log may be incomplete and may not show every effect. " : "";
+		const lines = stopped.map(({ who, file }) => `- ${who}; ${file ? `output before it stopped in ${file}` : "its log is gone"}`).join("\n");
+		return `[These background commands were stopped when this session restarted and may have partly run:\n${lines}\n${caveat}Run any of them again ${rerun} that command already did.]`;
+	},
 };
 
 // Texts for `tty` command results and sends, reviewed with the rest by Claude Sonnet, Claude Fable, GPT and Gemini.

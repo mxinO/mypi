@@ -140,13 +140,13 @@ export default function (pi: ExtensionAPI) {
 		};
 		const stopped = toReport.filter((record) => record.restartNotice);
 		for (const [prefix, restart] of [
-			["a", notes.restart],
-			["b", shellNotes.restart],
+			["a", (these: (ChildRecord | ShellRecord)[]) => notes.restart(these.map((record) => name(record.id, record.label)))],
+			["b", (these: (ChildRecord | ShellRecord)[]) => shellNotes.restart(these.map((record) => ({ who: name(record.id, record.label), file: record.file && existsSync(record.file) ? record.file : undefined })))],
 		] as const) {
 			const these = stopped.filter((record) => record.id.startsWith(prefix));
 			if (!these.length) continue;
 			const ids = these.map((record) => record.id);
-			const text = [restart(these.map((record) => name(record.id, record.label))), ...these.map(keptLine)].filter(Boolean).join("\n\n");
+			const text = [restart(these), ...these.map(keptLine)].filter(Boolean).join("\n\n");
 			later(`restart:${ids.join(",")}:${Date.now()}`, text, ids);
 		}
 		for (const record of toReport) {

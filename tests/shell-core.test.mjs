@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { CAP_BYTES, Capture, cleaner, labelOf, OUTPUT_LIMIT, Shells, tailOf } from "../extensions/shell-core.ts";
+import { CAP_BYTES, Capture, cleaner, labelOf, OUTPUT_LIMIT, Shells, shellNotes, tailOf } from "../extensions/shell-core.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "mypi-shell-core-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -350,4 +350,23 @@ test("a short result stays Pi's; the status is the one Pi added, and a status-li
 	});
 	unusable.write(Buffer.from(output));
 	assert.equal(unusable.open(), undefined);
+});
+
+test("a restart notice names each stopped command's log, or says it is gone", () => {
+	const rerun = "only if the user still wants that work and it is safe to repeat, after checking what";
+	const one = shellNotes.restart([{ who: "b3 (make test)", file: "/out/b3.log" }]);
+	assert.equal(
+		one,
+		`[Background command b3 (make test) was stopped when this session restarted and may have partly run. Its output before it stopped is in /out/b3.log; the log may be incomplete and may not show every effect. Run it again ${rerun} it already did.]`,
+	);
+	assert.equal(
+		shellNotes.restart([{ who: "b3 (make test)" }]),
+		`[Background command b3 (make test) was stopped when this session restarted and may have partly run. Its log is gone. Run it again ${rerun} it already did.]`,
+	);
+	const mixed = shellNotes.restart([{ who: "b3 (make test)", file: "/out/b3.log" }, { who: "b4 (npm run build)" }]);
+	assert.ok(mixed.endsWith(`\n- b3 (make test); output before it stopped in /out/b3.log\n- b4 (npm run build); its log is gone\nThe log may be incomplete and may not show every effect. Run any of them again ${rerun} that command already did.]`), mixed);
+	const both = shellNotes.restart([{ who: "b3 (make test)", file: "/out/b3.log" }, { who: "b4 (npm run build)", file: "/out/b4.log" }]);
+	assert.ok(both.includes("\nThe logs may be incomplete"), both);
+	const none = shellNotes.restart([{ who: "b3 (make test)" }, { who: "b4 (npm run build)" }]);
+	assert.ok(!none.includes("may be incomplete") && none.endsWith(`its log is gone\nRun any of them again ${rerun} that command already did.]`), none);
 });

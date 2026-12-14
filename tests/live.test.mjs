@@ -429,7 +429,7 @@ test("background commands stopped by a restart are reported on the next turn", {
 			const run = await second.prompt("Was any background command stopped? Reply yes or no and its id.", TURN_MS);
 			const [note] = notesIn(run);
 			assert.ok(note, "the restart notice was delivered with the prompt");
-			assert.match(noteText(note), new RegExp(`^\\[Background command b1 \\(sleep ${seconds}\\) was stopped when this session restarted and may have partly run\\.`));
+			assert.match(noteText(note), new RegExp(`^\\[Background command b1 \\(sleep ${seconds}\\) was stopped when this session restarted and may have partly run\\. Its output before it stopped is in \\S+\\/b1\\.log;`));
 			const again = await second.prompt("Reply 'ok'.", TURN_MS);
 			assert.equal(notesIn(again).length, 0, "the notice is delivered once");
 		} finally {
