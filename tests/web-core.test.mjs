@@ -201,6 +201,22 @@ test("an article page becomes markdown without navigation or scripts", () => {
 	assert.doesNotMatch(markdown, /Menu item/);
 });
 
+test("a page of thousands of paragraphs or list items converts in seconds, whole and in order", () => {
+	const many = `<html><body><div><main>${Array.from({ length: 30_000 }, (_, index) => paragraph(index)).join("")}</main></div></body></html>`;
+	const started = Date.now();
+	const { markdown } = htmlToMarkdown(many, "https://x.example/");
+	// One conversion of the whole took over a minute here; in groups, a few seconds.
+	assert.ok(Date.now() - started < 8000, `${Date.now() - started}ms`);
+	const lines = markdown.split("\n\n");
+	assert.equal(lines.length, 30_000);
+	assert.match(lines[0], /^Paragraph 0 explains/);
+	assert.match(lines.at(-1), /^Paragraph 29999 explains/);
+	const list = htmlToMarkdown(`<html><body><ol>${Array.from({ length: 1200 }, (_, index) => `<li>item ${index}</li>`).join("")}</ol></body></html>`, "https://x.example/").markdown;
+	const items = list.split("\n").filter(Boolean);
+	assert.equal(items.length, 1200);
+	assert.match(items[500], /^501\.\s+item 500$/, "numbering continues across groups");
+});
+
 test("a page Readability cannot read falls back to the whole body, without scripts", () => {
 	const html = `<html><body><nav><a href="/">NAVLINK</a></nav><script>var secret = 1;</script><style>p{}</style><div>Short page: <b>ORCA</b> lives here. <img src="data:image/png;base64,AAAA"><img src="/a.png" alt="a whale"></div><ul><li><a href="docs/one" title="Tip">one</a></li><li><a href="javascript:alert(1)">two</a> <a href="data:text/html;base64,QUFB">three</a></li></ul></body></html>`;
 	const { markdown } = htmlToMarkdown(html, "https://x.example/");

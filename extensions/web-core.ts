@@ -406,6 +406,31 @@ const turndown = () => {
 	return service;
 };
 
+/** Sibling nodes converted together. Turndown's time grows with the square of one conversion's output. */
+const GROUP = 500;
+
+/**
+ * The markdown of `root`'s content. A long run of siblings (a page of thousands of paragraphs or table
+ * rows, found below any single-child wrappers) is converted in groups, so a big page takes seconds, not minutes.
+ */
+function convert(root: any, html: string): string {
+	const service = turndown();
+	if (!root) return service.turndown(html);
+	let parent = root;
+	const wrapper = (node: any) => node.children.length === 1 && [...node.childNodes].every((each: any) => each.nodeType === 1 || !each.textContent.trim());
+	while (wrapper(parent)) parent = parent.children[0];
+	const nodes = [...parent.childNodes];
+	if (nodes.length <= GROUP) return service.turndown(root.innerHTML);
+	const parts: string[] = [];
+	for (let start = 0; start < nodes.length; start += GROUP) {
+		const group = nodes.slice(start, start + GROUP).map((node: any) => node.toString()).join("");
+		// Inside its wrapper (a list keeps its markers and numbering).
+		const tag = parent === root ? "" : parent.localName;
+		parts.push(service.turndown(tag ? `<${tag}${tag === "ol" ? ` start="${start + 1}"` : ""}>${group}</${tag}>` : group));
+	}
+	return parts.filter(Boolean).join("\n\n");
+}
+
 const tidy = (markdown: string) => markdown.replace(/\n{3,}/g, "\n\n").trim();
 
 /**
@@ -437,7 +462,7 @@ export function htmlToMarkdown(html: string, url: string): { title?: string; mar
 	if (!useArticle) {
 		for (const node of document.querySelectorAll("header, footer, aside, form")) node.remove();
 	}
-	const markdown = tidy(turndown().turndown(useArticle ? article!.content! : (document.body?.innerHTML ?? html)));
+	const markdown = tidy(convert(useArticle ? parseHTML(`<html><body>${article!.content}</body></html>`).document.body : document.body, html));
 	return { title: article?.title?.trim() || title, markdown: markdown || `(${url} has no readable text)` };
 }
 
