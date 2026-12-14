@@ -237,6 +237,8 @@ test("reopening a session: a passed one-shot is reported and removed, a recurrin
 	await h.pi.prompt("hi", 60_000);
 	assert.deepEqual([...h.records().keys()], ["s1", "s2"]);
 
+	// Closed first: the open session would fire what the jump makes due.
+	await h.pi.close();
 	h.jump("0 0 1 1 *");
 	h.shift(h.offset() + 2 * 3_600_000);
 	const pi = await h.reopen();
@@ -415,4 +417,29 @@ test("reopened where schedules cannot fire, the goal's own pending check-back do
 	await pi.prompt("go on", 60_000);
 	await settleAt(model, 7);
 	assert.equal(model.requests.length, 7, "not held where the schedule cannot fire");
+});
+
+test("schedules due together while idle go out in one run, and each is confirmed delivered", async () => {
+	const once = "0 0 1 1 *";
+	const model = await fakeModel([
+		() => ({ tool: "schedule_create", args: { cron: once, recurring: false, prompt: "First check." } }),
+		() => ({ tool: "schedule_create", args: { cron: once, recurring: false, prompt: "Second check." } }),
+		() => ({ text: "scheduled" }),
+		// The run both prompts start.
+		() => ({ text: "did both" }),
+	]);
+	const { pi, jump, records } = start(model, () => undefined);
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("schedule two checks", 60_000);
+
+	jump(once);
+	await nextRunEvents(pi);
+	assert.equal(model.requests.length, 4, "one run for both");
+	const delivered = userTexts(model.requests[3]).slice(-2);
+	assert.ok(delivered[0].includes("First check.") && delivered[1].includes("Second check."), delivered.join("\n---\n"));
+	// Before the fix the first stayed unconfirmed, and the next idle check (60s on) called it dropped.
+	assert.equal(records().get("s1")?.removed, true, "the first is confirmed, though Pi appended it without a run");
+	assert.equal(records().get("s2")?.removed, true);
+	const shown = pi.events.filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
+	assert.ok(!shown.some((text) => /dropped/.test(text)), shown.join("\n"));
 });

@@ -354,6 +354,10 @@ test("Esc while a command's notification is queued does not lose it or start a r
 	assert.equal(pi.events.slice(after).some((event) => event.type === "agent_start"), false, "the notification did not start a run after Esc");
 	const run = await pi.prompt("What did the background command print? Reply with its word only.", TURN_MS);
 	assert.match(replyOf(run), /OSPREY/);
+	// The re-sent copy was added without a run, and counts as delivered: later runs do not add it again.
+	await sleep(2000);
+	const copies = notesIn(pi.events.slice(start)).filter((each) => noteText(each).startsWith(`[Background command ${id} `));
+	assert.equal(copies.length, 1, "the re-sent notification is added once");
 });
 
 test("print mode waits for a background command, and has a running server stopped", { skip: !live }, () => {

@@ -56,6 +56,16 @@ export function cliPath(value: string, cwd = process.cwd(), home = homedir()): s
 export const KIND = "mypi-agent";
 
 /**
+ * The custom message just sent, if Pi already appended it. Sent while no run is going and without
+ * starting one, a message is appended at once, and Pi reports no message_end for it to extensions, so a
+ * sender waiting for that event to confirm delivery checks the transcript instead.
+ */
+export function appended(entries: { getLeafEntry(): any }, customType: string): any {
+	const leaf = entries.getLeafEntry();
+	return leaf?.type === "custom_message" && leaf.customType === customType ? leaf : undefined;
+}
+
+/**
  * A child run's wait for its own background commands (tasks.ts), by the child's session id. Pi gives
  * that wait no abort signal, so the parent's stop or interrupt marks the run aborted and ends the wait
  * here, and a message steered in wakes it. The mark is reset when the parent prompts the child, so an

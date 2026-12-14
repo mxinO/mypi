@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { ChildRecord, Note } from "./agent-core.ts";
-import { childWaits, dedupe, KIND, name, notes } from "./agent-helpers.ts";
+import { appended, childWaits, dedupe, KIND, name, notes } from "./agent-helpers.ts";
 import { CHILD_FLAG, type Hub, registerSubagents, result } from "./agent.ts";
 import { type ShellRecord, Shells, shellNotes } from "./shell-core.ts";
 import { shellTool } from "./shell.ts";
@@ -181,11 +181,13 @@ export default function (pi: ExtensionAPI) {
 	// what was not seen. After Esc it is added without starting a run, so the interrupt holds.
 	// All but the last are added at once (when idle, Pi appends them without a run); the last starts at
 	// most one run, so several stranded notifications cost one run.
-	pi.on("agent_settled", (event) => {
+	pi.on("agent_settled", (event, ctx) => {
 		const entries = [...pending.values()];
 		entries.forEach((entry, index) => {
 			entry.tries++;
-			send(entry.note, index === entries.length - 1 && !event.aborted && entry.tries <= MAX_WAKES, entry.details);
+			const triggerTurn = index === entries.length - 1 && !event.aborted && entry.tries <= MAX_WAKES;
+			send(entry.note, triggerTurn, entry.details);
+			if (!triggerTurn && appended(ctx.sessionManager, KIND)?.details?.key === entry.note.key) pending.delete(entry.note.key);
 		});
 	});
 	// The note after a compaction. It reads goals when a compaction happens, after registration finishes.

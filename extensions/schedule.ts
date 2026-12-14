@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { result } from "./agent.ts";
+import { appended } from "./agent-helpers.ts";
 import {
 	CREATE_DESCRIPTION,
 	type Delivery,
@@ -114,6 +115,15 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		ctx.ui.setStatus("schedule", count ? `${count} schedule${count === 1 ? "" : "s"}${next ? `, next ${localTime(new Date(next))}` : ""}` : undefined);
 	};
 
+	const confirm = (details: { id?: string; due?: number } | undefined) => {
+		const id = details?.id;
+		if (!id || sent.get(id)?.due !== details?.due || !sent.delete(id)) return;
+		const record = schedules.get(id);
+		schedules.delivered(id);
+		if (record?.recurring && !schedules.get(id)) notify(scheduleNotices.expired(id));
+		status();
+		arm();
+	};
 	const dropped = (id: string) => {
 		cancel(id);
 		announce(schedules.dropped(id));
@@ -132,11 +142,13 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		const due = schedules.takeDue();
 		due.forEach((delivery: Delivery, index) => {
 			const { id } = delivery.record;
+			const triggerTurn = !idle || index === due.length - 1;
 			sent.set(id, { at: Date.now(), due: delivery.due, intoRun: !idle });
 			pi.sendMessage(
 				{ customType: SCHEDULED_PROMPT_KIND, content: scheduleTexts.delivered(delivery, now), display: true, details: { id, due: delivery.due } },
-				{ deliverAs: "followUp", triggerTurn: !idle || index === due.length - 1 },
+				{ deliverAs: "followUp", triggerTurn },
 			);
+			if (!triggerTurn) confirm(appended(ctx!.sessionManager, SCHEDULED_PROMPT_KIND)?.details);
 		});
 		status();
 	}
@@ -240,14 +252,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	// Confirmed delivery: a prompt is delivered once its message is in the transcript.
 	pi.on("message_end", (event) => {
 		const message = event.message as any;
-		if (message.role !== "custom" || message.customType !== SCHEDULED_PROMPT_KIND) return;
-		const id = message.details?.id;
-		if (sent.get(id)?.due !== message.details?.due || !sent.delete(id)) return;
-		const record = schedules.get(id);
-		schedules.delivered(id);
-		if (record?.recurring && !schedules.get(id)) notify(scheduleNotices.expired(id));
-		status();
-		arm();
+		if (message.role === "custom" && message.customType === SCHEDULED_PROMPT_KIND) confirm(message.details);
 	});
 
 	pi.on("agent_start", () => {
