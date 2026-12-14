@@ -377,7 +377,8 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   Each continuation message carries its lap number (`details.lap`). An RPC host that sets
   `MYPI_GOAL_LAP_RUNS=1` (QiYan, which reports each lap as a turn) gets each lap as a run of its own:
   the boundary records the lap and lets the run settle, and the lap's message starts the next run
-  unless the run was aborted. Between laps the host's own prompt can start a turn instead of
+  unless the run was aborted, or another run (a schedule that came due, the host's prompt) started
+  first, which carries the goal on at its own end. Between laps the host's own prompt can start a turn instead of
   queueing.
 - **Setting a goal** starts a turn when idle in the TUI, print and JSON mode (print and JSON wait for
   the whole goal); in RPC the client starts it. Mid-run the goal arrives as a hidden steer. In RPC

@@ -338,11 +338,17 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		// The boundary changed the goal before Pi committed its entries; the file is what counts.
 		goal = restoreGoal(settledCtx.sessionManager.getBranch() as any[]);
 		status();
-		if (lapRun && !event.aborted && goal?.status === "active" && goal.goalId === lapRun.goalId && goal.laps === lapRun.laps) {
-			pi.sendMessage(
-				{ customType: MESSAGE_KIND, content: lapRun.text, display: false, details: { goalId: lapRun.goalId, lap: lapRun.laps } },
-				{ triggerTurn: true },
-			);
+		if (lapRun && !event.aborted) {
+			// After everything else this settle queued (a schedule that came due, say) has had its turn: a
+			// run started by then carries the goal on at its own end, so the lap is dropped.
+			setTimeout(() => {
+				if (!enabled || running || !ctx?.isIdle()) return;
+				if (goal?.status !== "active" || goal.goalId !== lapRun.goalId || goal.laps !== lapRun.laps) return;
+				pi.sendMessage(
+					{ customType: MESSAGE_KIND, content: lapRun.text, display: false, details: { goalId: lapRun.goalId, lap: lapRun.laps } },
+					{ triggerTurn: true },
+				);
+			}, 0);
 			return;
 		}
 		if (!event.aborted || settledCtx.mode !== "tui" || goal?.status !== "active") return;
