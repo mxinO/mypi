@@ -179,6 +179,11 @@ test("content types decide how a page is read; binary types are refused", () => 
 	assert.equal(pageKind("application/octet-stream", new TextEncoder().encode("%PDF-1.4")), "pdf");
 	assert.equal(pageKind(null, new TextEncoder().encode("  <!DOCTYPE html><html>")), "html");
 	assert.equal(pageKind(null, new Uint8Array([0, 1, 2])), undefined);
+	assert.equal(pageKind("application/octet-stream", new TextEncoder().encode("#!/bin/sh\necho héllo\n")), "text", "text served as bytes");
+	assert.equal(pageKind(null, new TextEncoder().encode("plain notes")), "text");
+	assert.equal(pageKind("application/octet-stream", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])), undefined, "a zip");
+	assert.equal(pageKind("application/octet-stream", new Uint8Array([0x68, 0x69, 0xff, 0xfe, 0x41])), undefined, "not UTF-8");
+	assert.equal(pageKind(null, new Uint8Array()), undefined);
 });
 
 test("the charset comes from the header, then a meta tag, else UTF-8", () => {
@@ -272,6 +277,7 @@ function pdf(text) {
 }
 
 test("a PDF's text is read page by page", async () => {
+	await assert.rejects(pdfToMarkdown(pdf("PELICAN report"), AbortSignal.abort()), { name: "AbortError" }, "Stop ends the reading");
 	const markdown = await pdfToMarkdown(pdf("PELICAN report"));
 	assert.match(markdown, /## Page 1/);
 	assert.match(markdown, /PELICAN report/);

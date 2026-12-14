@@ -374,7 +374,15 @@ export function pageKind(contentType: string | null, head: Uint8Array): PageKind
 	const start = new TextDecoder().decode(head.slice(0, 512)).trimStart().toLowerCase();
 	if (start.startsWith("%pdf-")) return "pdf";
 	if (start.startsWith("<!doctype html") || start.startsWith("<html")) return "html";
-	return undefined;
+	// Text served without a useful type (raw files on many hosts): valid UTF-8 with no NUL byte.
+	const sample = head.subarray(0, 4096);
+	if (sample.length === 0 || sample.includes(0)) return undefined;
+	try {
+		new TextDecoder("utf-8", { fatal: true }).decode(sample, { stream: true });
+		return "text";
+	} catch {
+		return undefined;
+	}
 }
 
 /** The charset: a byte-order mark, then the Content-Type header, then (HTML only) a `<meta>`, else UTF-8. */
@@ -486,7 +494,7 @@ export function htmlToMarkdown(html: string, url: string): { title?: string; mar
 }
 
 /** A PDF's text, page by page, up to PDF_PAGES pages. */
-export async function pdfToMarkdown(bytes: Uint8Array): Promise<string> {
+export async function pdfToMarkdown(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
 	const { getDocumentProxy } = await import("unpdf");
 	// unpdf's pdf.js build has no eval path (no compiled font code), so hostile PDFs cannot reach one.
 	const pdf = await getDocumentProxy(new Uint8Array(bytes));
@@ -494,6 +502,7 @@ export async function pdfToMarkdown(bytes: Uint8Array): Promise<string> {
 		const pages: string[] = [];
 		const count = Math.min(pdf.numPages, PDF_PAGES);
 		for (let index = 1; index <= count; index++) {
+			signal?.throwIfAborted();
 			const content = await (await pdf.getPage(index)).getTextContent();
 			const text = content.items.map((item: any) => `${item.str ?? ""}${item.hasEOL ? "\n" : ""}`).join("").trim();
 			pages.push(`## Page ${index}\n\n${text}`);

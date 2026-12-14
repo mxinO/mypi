@@ -129,7 +129,7 @@ export default function (pi: ExtensionAPI) {
 			let title: string | undefined;
 			let markdown: string;
 			try {
-				if (kind === "pdf") markdown = await pdfToMarkdown(page.bytes);
+				if (kind === "pdf") markdown = await pdfToMarkdown(page.bytes, signal);
 				else if (kind === "html") ({ title, markdown } = htmlToMarkdown(decode(page.bytes, page.contentType), page.url));
 				else markdown = decode(page.bytes, page.contentType, false).trim();
 			} catch (error) {
