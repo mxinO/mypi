@@ -74,21 +74,24 @@ export type GoalCommand =
 const VERBS = new Set(["set", "pause", "resume", "clear"]);
 
 /**
- * Parses the arguments of `/goal`. A first word that is a verb takes the rest of the line (so an RPC client's
- * `/goal pause <reason>` is never read as an objective); anything else is an objective. `/goal set`
- * sets an objective that starts with a verb word. Returns an error string for an unusable line.
+ * Parses the arguments of `/goal`. A verb alone, in any case, is that verb. A lowercase `set` or `pause`
+ * takes the rest of the line (so an RPC client's `/goal pause <reason>` is never read as an objective),
+ * except `set up …`; anything else is an objective, such as "Set up CI" or "clear the old logs".
+ * `/goal set` sets an objective that starts with a verb word. Returns an error string for an unusable line.
  */
 export function parseGoalCommand(args: string): GoalCommand | string {
 	const text = args.trim();
 	if (!text) return { verb: "show" };
 	const space = text.search(/\s/);
-	const first = (space < 0 ? text : text.slice(0, space)).toLowerCase();
+	if (space < 0 && VERBS.has(text.toLowerCase())) {
+		const verb = text.toLowerCase();
+		return verb === "set" ? "Usage: /goal set <objective>" : ({ verb } as GoalCommand);
+	}
+	const first = space < 0 ? text : text.slice(0, space);
 	const rest = space < 0 ? "" : text.slice(space).trim();
-	if (!VERBS.has(first)) return { verb: "set", objective: text };
-	if (first === "set") return rest ? { verb: "set", objective: rest } : "Usage: /goal set <objective>";
-	if (first === "pause") return rest ? { verb: "pause", reason: rest } : { verb: "pause" };
-	if (rest) return `/goal ${first} takes nothing after it.`;
-	return first === "resume" ? { verb: "resume" } : { verb: "clear" };
+	if (first === "set" && !/^up(\s|$)/.test(rest)) return { verb: "set", objective: rest };
+	if (first === "pause") return { verb: "pause", reason: rest };
+	return { verb: "set", objective: text };
 }
 
 /** The current goal from session entries, in order: the latest goal entry wins; a cleared one clears. */

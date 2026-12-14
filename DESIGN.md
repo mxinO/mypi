@@ -346,7 +346,7 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 
 | | Claude Code | Codex | mypi |
 |---|---|---|---|
-| Set, clear | `/goal <objective>`, `/goal clear` | `/goal`; `create_goal` when the user asks | `/goal <objective>` (`/goal set …` for one starting with a verb), `/goal clear` |
+| Set, clear | `/goal <objective>`, `/goal clear` | `/goal`; `create_goal` when the user asks | `/goal <objective>` (`/goal set …` for one starting with a lowercase `set` or `pause`), `/goal clear` |
 | Pause, resume | no | the user; the model only at the user's request | `/goal pause [reason]`, `/goal resume`; the model only at the user's explicit request |
 | Model tool | none | `get_goal`, `create_goal`, `update_goal` | `goal_update` (complete, blocked, paused), always offered; refused without an active goal |
 | Stuck | ? | the model marks `blocked` after 3 turns of one blocker | the same, plus 3 idle or 3 failed laps end it `blocked` |
