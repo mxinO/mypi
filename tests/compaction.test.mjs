@@ -14,20 +14,28 @@ test("the note restates the goal and what still runs, and is absent with neither
 	assert.ok(!compactionText({ running: ["a2 (review): subagent"] }).includes("goal"));
 });
 
-test("the note is the latest compaction's, found on the branch", () => {
+test("the note is the latest compaction's, found among all entries (a /tree move may leave it off the branch)", () => {
 	const note = (id, text) => ({ type: "custom", customType: COMPACTION_NOTE_KIND, data: { compactionId: id, text, at: 5 } });
-	const branch = [note("c1", "old"), { type: "compaction", id: "c2" }, note("c2", "new"), note("c9", "elsewhere")];
-	assert.equal(currentNote([{ type: "compaction", id: "c2" }, { type: "message" }], branch).text, "new");
-	assert.equal(currentNote([{ type: "compaction", id: "c3" }], branch), undefined, "a compaction without a note");
-	assert.equal(currentNote([{ type: "message" }], branch), undefined, "no compaction in context (/tree before it)");
+	const entries = [note("c1", "old"), { type: "compaction", id: "c2" }, note("c2", "new"), note("c9", "elsewhere")];
+	assert.equal(currentNote([{ type: "compaction", id: "c2" }, { type: "message" }], entries).text, "new");
+	assert.equal(currentNote([{ type: "compaction", id: "c3" }], entries), undefined, "a compaction without a note");
+	assert.equal(currentNote([{ type: "message" }], entries), undefined, "no compaction in context (/tree before it)");
 });
 
-test("the note goes after the messages from before it was taken", () => {
-	const m = (name, timestamp) => ({ role: "user", content: name, timestamp });
-	const note = { compactionId: "c", text: "N", at: 50 };
+test("the note goes right after the message it follows, and system messages stay in place", () => {
+	const m = (name, timestamp, role = "user") => ({ role, content: name, timestamp });
 	const inserted = { role: "custom", customType: COMPACTION_MESSAGE_KIND, content: "N", display: false, timestamp: 50 };
 	const summary = { role: "compactionSummary", summary: "S", timestamp: 49 };
-	assert.deepEqual(withNote([summary, m("kept", 10), m("kept2", 40), m("new", 60)], note), [summary, m("kept", 10), m("kept2", 40), inserted, m("new", 60)]);
-	assert.deepEqual(withNote([summary, m("kept", 10)], note), [summary, m("kept", 10), inserted], "nothing after it yet");
-	assert.deepEqual(withNote([m("new", 60)], note), [inserted, m("new", 60)]);
+	const system = { role: "system", content: "prompt" };
+	const note = { compactionId: "c", text: "N", after: { role: "assistant", timestamp: 40 }, at: 50 };
+	// A steer delivered late carries a timestamp from before the note; it still comes after it.
+	assert.deepEqual(withNote([system, summary, m("kept", 10), m("kept2", 40, "assistant"), m("late steer", 45), m("new", 60)], note), [
+		system, summary, m("kept", 10), m("kept2", 40, "assistant"), inserted, m("late steer", 45), m("new", 60),
+	]);
+	// A clock behind the note's on another host: new messages still come after it.
+	assert.deepEqual(withNote([summary, m("kept2", 40, "assistant"), m("skewed", 30)], note), [summary, m("kept2", 40, "assistant"), inserted, m("skewed", 30)]);
+	// Not found (dropped by a handler): after the last message from before the note was taken.
+	const lost = { ...note, after: { role: "assistant", timestamp: 1 } };
+	assert.deepEqual(withNote([summary, m("kept", 10), m("new", 60), system], lost), [summary, m("kept", 10), inserted, m("new", 60), system]);
+	assert.deepEqual(withNote([m("new", 60)], { ...note, after: undefined }), [inserted, m("new", 60)]);
 });

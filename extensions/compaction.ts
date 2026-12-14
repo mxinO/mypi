@@ -41,35 +41,58 @@ export function compactionText(state: CompactionState): string | undefined {
 interface Note {
 	compactionId: string;
 	text: string;
+	/** The last message the compaction kept (the summary if none): the note goes right after it. */
+	after?: { role: string; timestamp: number };
+	/** When the note was taken: where it goes if `after` is not found. */
 	at: number;
 }
 
-/** The note of the latest compaction in `context` (compaction-aware entries), looked up in `branch`. */
-export function currentNote(context: any[], branch: any[]): Note | undefined {
+/** The note of the latest compaction in `context` (compaction-aware entries), looked up in `entries`. */
+export function currentNote(context: any[], entries: any[]): Note | undefined {
 	const compaction = context.find((entry) => entry?.type === "compaction");
 	if (!compaction) return undefined;
-	for (let i = branch.length - 1; i >= 0; i--) {
-		const entry = branch[i];
+	// Any entry, not only the branch: /tree to a point between the compaction and its note keeps it.
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i];
 		if (entry?.type === "custom" && entry.customType === COMPACTION_NOTE_KIND && entry.data?.compactionId === compaction.id) return entry.data;
 	}
 	return undefined;
 }
 
-/** `messages` with the note after the last message from before it was taken. */
+/**
+ * `messages` with the note right after the message it follows, found by role and timestamp; failing
+ * that (a handler dropped it), after the last message from before the note was taken. System
+ * messages are passed over, so they stay where Pi put them.
+ */
 export function withNote(messages: any[], note: Note): any[] {
-	let at = messages.length;
-	while (at > 0 && !(typeof messages[at - 1]?.timestamp === "number" && messages[at - 1].timestamp <= note.at)) at--;
+	let at = -1;
+	if (note.after) {
+		const { role, timestamp } = note.after;
+		at = messages.findLastIndex((each) => each?.role === role && each?.timestamp === timestamp) + 1;
+	}
+	if (at <= 0) {
+		at = messages.length;
+		while (at > 0 && (messages[at - 1]?.role === "system" || !(typeof messages[at - 1]?.timestamp === "number" && messages[at - 1].timestamp <= note.at))) at--;
+	}
 	const message = { role: "custom", customType: COMPACTION_MESSAGE_KIND, content: note.text, display: false, timestamp: note.at };
 	return [...messages.slice(0, at), message, ...messages.slice(at)];
 }
 
 export function registerCompactionNote(pi: ExtensionAPI, state: () => CompactionState) {
-	pi.on("session_compact", (event) => {
+	pi.on("session_compact", (_event, ctx) => {
 		const text = compactionText(state());
-		if (text) pi.appendEntry(COMPACTION_NOTE_KIND, { compactionId: event.compactionEntry.id, text, at: Date.now() } satisfies Note);
+		if (!text) return;
+		// The compaction now in context: Pi's event names the first one with the same summary text.
+		const compaction = (ctx.sessionManager.buildContextEntries() as any[]).find((entry) => entry?.type === "compaction");
+		if (!compaction) return;
+		const last = (ctx.sessionManager.buildSessionProjection().messages as any[]).findLast((each) => each?.role !== "system" && typeof each?.timestamp === "number");
+		const note: Note = { compactionId: compaction.id, text, after: last && { role: last.role, timestamp: last.timestamp }, at: Date.now() };
+		pi.appendEntry(COMPACTION_NOTE_KIND, note);
 	});
-	pi.on("context", (event, ctx) => {
-		const note = currentNote(ctx.sessionManager.buildContextEntries() as any[], ctx.sessionManager.getBranch() as any[]);
+	// With the system messages: a changed `context` result makes Pi move them all to the front, which
+	// can cost the cached prefix on models that keep them in place.
+	pi.on("context_with_system", (event, ctx) => {
+		const note = currentNote(ctx.sessionManager.buildContextEntries() as any[], ctx.sessionManager.getEntries() as any[]);
 		return note ? { messages: withNote(event.messages, note) } : undefined;
 	});
 }

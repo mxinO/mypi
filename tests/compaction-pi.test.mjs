@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { compactionText } from "../extensions/compaction.ts";
 import { fakeModel } from "./helpers/fake-model.mjs";
 import { makeAgentDir, startMypi } from "./helpers/probe.mjs";
 
@@ -67,5 +66,36 @@ test("after a compaction, every request restates the goal and the running comman
 	const last = model.requests.at(-1).messages;
 	assert.equal(last.filter((each) => text(each).startsWith("[After compaction")).length, 1);
 	assert.deepEqual(last.slice(0, at(last, "[After compaction") + 1).map(text), after.slice(0, at(after, "[After compaction") + 1).map(text), "a resume keeps the same prefix");
-	assert.equal(compactionText({ running: [] }), undefined);
+});
+
+test("a compaction inside a run puts the note into the very next request of that run", async () => {
+	const model = await fakeModel([
+		() => ({ tool: "bash", args: { command: "sleep 120", run_in_background: true } }),
+		() => ({ tool: "bash", args: { command: "seq 100000 106000" } }),
+		() => ({ text: "SUMMARY-IN-RUN" }),
+		() => ({ text: "carried on" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	// A window the second command's output fills (Pi estimates from text: no usage from this model), so Pi compacts before the next request of the run.
+	const modelsPath = join(agent.agentDir, "models.json");
+	const models = JSON.parse(readFileSync(modelsPath, "utf8"));
+	models.providers.fake.models[0].contextWindow = 10000;
+	writeFileSync(modelsPath, JSON.stringify(models));
+	const settingsPath = join(agent.agentDir, "settings.json");
+	writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), compaction: { reserveTokens: 4000, keepRecentTokens: 1 } }));
+	cleanups.push(model.close, () => agent.cleanup());
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	const events = await pi.prompt("go", 120_000);
+	assert.ok(events.some((event) => event.type === "compaction_end" && event.reason === "threshold" && !event.aborted), "a threshold compaction ran");
+	const summaryAt = model.requests.findIndex((request) => text(request.messages.at(-1)).includes("seq 100000") || request.messages.some((each) => text(each).includes("context summarization")));
+	assert.ok(summaryAt > 0, "the summary request");
+	const next = model.requests[summaryAt + 1].messages;
+	const notes = next.filter((each) => text(each).startsWith("[After compaction"));
+	assert.equal(notes.length, 1, JSON.stringify(next.map((each) => `${each.role}:${text(each).slice(0, 50)}`)));
+	assert.match(text(notes[0]), /- b1 \(.*\): background command; output: /);
+	assert.ok(!text(notes[0]).includes("<goal>"), "no goal, no goal part");
+	assert.equal(text(next.at(-1)).startsWith("[After compaction"), true, "the note follows the kept messages; nothing new came after the compaction yet");
 });

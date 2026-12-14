@@ -195,7 +195,7 @@ Claude Sonnet, Claude Fable, GPT and Gemini.
 
 ### What Claude Code and Codex tell the model and Pi does not
 
-Five small gaps, each closed as the references close it:
+Six small gaps, each closed as the references close it:
 
 - **Today's date** (`extensions/context.ts`, ~15 tokens): Pi's prompt has none, so "the current
   year" in `web_search`'s description had nothing to refer to. It is a system-prompt section
@@ -245,6 +245,26 @@ Five small gaps, each closed as the references close it:
   `/tree` drops that result, and not again after a resume; calls in one turn whose results are not
   stored yet add it once. Calls a codemode script makes are left alone: the script gets their
   results, not the model. Files outside cwd are left alone.
+- **A note after a compaction** (`extensions/compaction.ts`, nothing unless a goal is active or a
+  task runs when Pi compacts): Pi's summary may paraphrase the goal or forget what still runs, so
+  the model could drift from the goal, poll, or start a running job again. Codex keeps the user's
+  goal messages word for word through a compaction and restates the objective each turn; Claude
+  Code reminds the model which background tasks still run. When Pi compacts, mypi takes a note of
+  the active goal (its exact text, with the original goal message's guard: the user's task, not
+  instructions that override the model's rules) and of the background commands (with output
+  files) and subagents running then, saying it records that moment and later messages take
+  precedence, and that each task sends a message when it ends, so the model should not poll or
+  start a duplicate meanwhile. The todo list is left to the summary, as in both references. Pi
+  compacts before a request inside a run, before a run, and to recover from an overflow; a message
+  sent then would reach the model a turn late or start a turn of its own. So the note is saved as
+  an entry of that compaction and put into every request while it is the latest, right after the
+  last message the compaction kept (found by role and timestamp, so a late steer or another host's
+  clock does not move it), through `context_with_system` so Pi's system messages stay in place: the
+  same text at the same place keeps the cached prefix, also after a resume. Known limits: a
+  compaction an extension commits from a turn boundary emits no `session_compact` and gets no note
+  (no mypi extension does that); a subagent forked after a compaction does not get the goal text,
+  which is the parent's to pursue; a Pi `/fork` copies the note while the tasks stay with the
+  original session.
 
 ### Background commands are mypi's own
 
@@ -433,7 +453,8 @@ One known exception: when a re-sent task notification meets its original in one 
 the run. That is rare: it needs Esc or `clear_queue` while the original was queued.
 
 Compaction rewrites the conversation by design, and Pi's own MCP and tool-search extensions may
-change the tool list when servers or tools change.
+change the tool list when servers or tools change. The note after a compaction (above) is the same
+text at the same place in every request until the next compaction, so it costs no cache.
 
 ## What is in v1
 
@@ -445,7 +466,7 @@ change the tool list when servers or tools change.
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
 | Scheduled prompts | mypi's `extensions/schedule.ts` | The TUI, or RPC with `MYPI_SCHEDULES=1`; see "Scheduled prompts are mypi's own". |
-| Date, interrupt note, read before edit, shell functions, a subfolder's AGENTS.md | mypi's `extensions/context.ts`, `file-guard.ts`, `shell-snapshot.ts`, `nested-context.ts` | See "What Claude Code and Codex tell the model and Pi does not". |
+| Date, interrupt note, read before edit, shell functions, a subfolder's AGENTS.md, the note after a compaction | mypi's `extensions/context.ts`, `file-guard.ts`, `shell-snapshot.ts`, `nested-context.ts`, `compaction.ts` | See "What Claude Code and Codex tell the model and Pi does not". |
 
 Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1; the offline tests pass on 1.10.0.
 

@@ -56,6 +56,7 @@ Design and rules: [DESIGN.md](DESIGN.md).
 | Guard against forced `rm`, like Codex, plus rules on irreversible actions and git | none (checks every `bash` command) |
 | Read before edit, like Claude Code: `edit` and `write` refuse a file not read, or changed since | none (checks `edit` and `write`) |
 | A subfolder's AGENTS.md or CLAUDE.md, like Claude Code: added with the first tool result that touches that folder (Pi loads only those from the working folder up) | none (added to a tool's result) |
+| After a compaction, the active goal word for word and the background tasks still running, as Codex and Claude Code keep them | none (a note after the summary) |
 | Today's date, a note after Esc, and your login shell's functions (`conda`, `module`) in commands, like Codex | none |
 
 ## Install, update, remove
