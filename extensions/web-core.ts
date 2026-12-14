@@ -408,25 +408,30 @@ const turndown = () => {
 
 /** Sibling nodes converted together. Turndown's time grows with the square of one conversion's output. */
 const GROUP = 500;
+/** Wrappers whose children convert the same alone: no markers, fences or numbering of their own. */
+const PLAIN = new Set(["body", "div", "main", "article", "section", "table", "thead", "tbody", "ul"]);
+/** Children that each make their own block, so groups of them join with a blank line. */
+const BLOCKS = new Set(["p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "table", "ul", "ol", "dl", "li", "tr", "hr", "figure"]);
 
 /**
- * The markdown of `root`'s content. A long run of siblings (a page of thousands of paragraphs or table
- * rows, found below any single-child wrappers) is converted in groups, so a big page takes seconds, not minutes.
+ * The markdown of `root`'s content. A long run of block siblings (a page of thousands of paragraphs, list
+ * items or table rows) below plain single-child wrappers is converted in groups, so a big page takes
+ * seconds, not minutes. Anything else is converted whole, as is a small page.
  */
 function convert(root: any, html: string): string {
 	const service = turndown();
 	if (!root) return service.turndown(html);
+	const blank = (node: any) => node.nodeType !== 1 && !node.textContent.trim();
 	let parent = root;
-	const wrapper = (node: any) => node.children.length === 1 && [...node.childNodes].every((each: any) => each.nodeType === 1 || !each.textContent.trim());
-	while (wrapper(parent)) parent = parent.children[0];
+	while (PLAIN.has(parent.localName) && parent.children.length === 1 && [...parent.childNodes].every((each: any) => each.nodeType === 1 || blank(each))) parent = parent.children[0];
 	const nodes = [...parent.childNodes];
-	if (nodes.length <= GROUP) return service.turndown(root.innerHTML);
+	const grouped = nodes.length > GROUP && PLAIN.has(parent.localName) && nodes.every((node: any) => blank(node) || (node.nodeType === 1 && BLOCKS.has(node.localName)));
+	if (!grouped) return service.turndown(root.innerHTML);
+	const tag = parent === root ? "" : parent.localName;
 	const parts: string[] = [];
 	for (let start = 0; start < nodes.length; start += GROUP) {
 		const group = nodes.slice(start, start + GROUP).map((node: any) => node.toString()).join("");
-		// Inside its wrapper (a list keeps its markers and numbering).
-		const tag = parent === root ? "" : parent.localName;
-		parts.push(service.turndown(tag ? `<${tag}${tag === "ol" ? ` start="${start + 1}"` : ""}>${group}</${tag}>` : group));
+		parts.push(service.turndown(tag ? `<${tag}>${group}</${tag}>` : group));
 	}
 	return parts.filter(Boolean).join("\n\n");
 }

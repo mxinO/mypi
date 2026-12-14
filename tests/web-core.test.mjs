@@ -211,10 +211,22 @@ test("a page of thousands of paragraphs or list items converts in seconds, whole
 	assert.equal(lines.length, 30_000);
 	assert.match(lines[0], /^Paragraph 0 explains/);
 	assert.match(lines.at(-1), /^Paragraph 29999 explains/);
-	const list = htmlToMarkdown(`<html><body><ol>${Array.from({ length: 1200 }, (_, index) => `<li>item ${index}</li>`).join("")}</ol></body></html>`, "https://x.example/").markdown;
-	const items = list.split("\n").filter(Boolean);
-	assert.equal(items.length, 1200);
-	assert.match(items[500], /^501\.\s+item 500$/, "numbering continues across groups");
+	const bullets = htmlToMarkdown(`<html><body><div><ul>${Array.from({ length: 1200 }, (_, index) => `<li>item ${index}</li>\n`).join("")}</ul></div></body></html>`, "https://x.example/").markdown;
+	assert.deepEqual(bullets.split("\n").filter(Boolean).slice(499, 502), ["-   item 499", "-   item 500", "-   item 501"]);
+});
+
+test("long runs inside code, quotes, numbered lists and paragraphs convert as one", () => {
+	const md = (body) => htmlToMarkdown(`<html><body>${body}</body></html>`, "https://x.example/").markdown;
+	const code = md(`<pre><code class="language-js">${Array.from({ length: 700 }, (_, index) => `<span>X${index}</span>\n`).join("")}</code></pre>`);
+	assert.match(code, /^```\w*\nX0\nX1\n/, code.slice(0, 80));
+	assert.ok(code.includes("X699\n```"), "one fenced block");
+	const quote = md(`<blockquote><div>${Array.from({ length: 700 }, (_, index) => `<p>Q${index}</p>`).join("")}</div></blockquote>`);
+	assert.ok(quote.split("\n").filter(Boolean).every((line) => line.startsWith(">")), "every line quoted");
+	const numbered = md(`<ol start="3">\n${Array.from({ length: 700 }, (_, index) => `<li>N${index}</li>\n`).join("")}</ol>`).split("\n").filter(Boolean);
+	assert.match(numbered[0], /^3\.\s+N0$/);
+	assert.match(numbered[699], /^702\.\s+N699$/);
+	const paragraph = md(`<p>${Array.from({ length: 700 }, (_, index) => `<a href="/l${index}">w${index}</a> `).join("")}</p>`);
+	assert.equal(paragraph.split("\n").length, 1, "one paragraph");
 });
 
 test("a page Readability cannot read falls back to the whole body, without scripts", () => {
