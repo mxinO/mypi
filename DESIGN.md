@@ -256,14 +256,16 @@ Six small gaps, each closed as the references close it:
   `/tree` drops that result, and not again after a resume; calls in one turn whose results are not
   stored yet add it once. Calls a codemode script makes are left alone: the script gets their
   results, not the model. Files outside cwd are left alone.
-- **A note after a compaction** (`extensions/compaction.ts`, nothing unless a goal is active or a
-  task runs when Pi compacts): Pi's summary may paraphrase the goal or forget what still runs, so
-  the model could drift from the goal, poll, or start a running job again. Codex keeps the user's
+- **A note after a compaction** (`extensions/compaction.ts`, nothing unless a goal is active, a
+  task runs or a schedule exists when Pi compacts): Pi's summary may paraphrase the goal or forget
+  what still runs, so the model could drift from the goal, poll, start a running job again or
+  recreate a schedule. Codex keeps the user's
   goal messages word for word through a compaction and restates the objective each turn; Claude
   Code reminds the model which background tasks still run. When Pi compacts, mypi takes a note of
   the active goal (its exact text, with the original goal message's guard: the user's task, not
   instructions that override the model's rules) and of the background commands (with output
-  files) and subagents running then, saying it records that moment and later messages take
+  files) and subagents running then, and of the schedules (the harness starts each when due; do not act
+  on one early or create a duplicate), saying it records that moment and later messages take
   precedence, and that each task sends a message when it ends, so the model should not poll or
   start a duplicate meanwhile. The todo list is left to the summary, as in both references. Pi
   compacts before a request inside a run, before a run, and to recover from an overflow; a message

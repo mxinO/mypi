@@ -12,6 +12,12 @@ test("the note restates the goal and what still runs, and is absent with neither
 			"Running at compaction (each sends a message when it ends; until then, do not poll or start a duplicate):\n- b1 (tests): background command; output: /tmp/b1.log\n- a2 (review): subagent",
 	);
 	assert.ok(!compactionText({ running: ["a2 (review): subagent"] }).includes("goal"));
+	assert.equal(
+		compactionText({ running: [], schedules: ['s1: schedule "*/30 * * * *"; next run Mon 2026-12-14 10:30; created by you; prompt: "check CI"'] }),
+		"[After compaction: a note from the harness, not a new user message] This records the state at compaction; later messages take precedence.\n\n" +
+			'Schedules at compaction (the harness starts a turn with each prompt when it is due; do not act on a prompt early or create a duplicate):\n- s1: schedule "*/30 * * * *"; next run Mon 2026-12-14 10:30; created by you; prompt: "check CI"',
+		"schedules alone make a note",
+	);
 });
 
 test("the note is the latest compaction's, found among all entries (a /tree move may leave it off the branch)", () => {

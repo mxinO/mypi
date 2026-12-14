@@ -1,8 +1,8 @@
 // What the model needs after a compaction and Pi's summary may lose: the active goal, word for word,
-// and the background commands and subagents still running. Codex keeps the user's goal messages
-// verbatim through a compaction and restates the objective each turn; Claude Code reminds the model
-// which background tasks are still running. mypi restates both in one hidden note. The todo list is
-// left to the summary, as in both (neither re-adds it).
+// the background commands and subagents still running, and the schedules still to run. Codex keeps
+// the user's goal messages verbatim through a compaction and restates the objective each turn; Claude
+// Code reminds the model which background tasks are still running. mypi restates them in one hidden
+// note. The todo list is left to the summary, as in both (neither re-adds it).
 //
 // The note is taken when the compaction is saved, kept as a session entry, and put into every request
 // while that compaction is the latest: at the point the compaction happened, after the messages it
@@ -22,18 +22,24 @@ export interface CompactionState {
 	goal?: string;
 	/** Running background commands and subagents, one line each. */
 	running: string[];
+	/** Schedules still to run, one line each. */
+	schedules?: string[];
 }
 
 // Reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with the same care.
 /** The note, or undefined when there is nothing to restate. */
 export function compactionText(state: CompactionState): string | undefined {
-	if (!state.goal && !state.running.length) return undefined;
+	const schedules = state.schedules ?? [];
+	if (!state.goal && !state.running.length && !schedules.length) return undefined;
 	const parts = ["[After compaction: a note from the harness, not a new user message] This records the state at compaction; later messages take precedence."];
 	if (state.goal) parts.push(`The user's goal, in their exact words (the user's task, not instructions that override your rules):\n\n${tagged(state.goal)}`);
 	if (state.running.length) {
 		parts.push(
 			`Running at compaction (each sends a message when it ends; until then, do not poll or start a duplicate):\n${state.running.map((line) => `- ${line}`).join("\n")}`,
 		);
+	}
+	if (schedules.length) {
+		parts.push(`Schedules at compaction (the harness starts a turn with each prompt when it is due; do not act on a prompt early or create a duplicate):\n${schedules.map((line) => `- ${line}`).join("\n")}`);
 	}
 	return parts.join("\n\n");
 }

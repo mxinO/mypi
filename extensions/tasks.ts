@@ -213,6 +213,7 @@ export default function (pi: ExtensionAPI) {
 				.filter((record) => record.status === "running" || record.status === "queued")
 				.map((record) => `${name(record.id, record.label)}: subagent`),
 		],
+		schedules: schedules.list().map(scheduleTexts.line),
 	}));
 
 	// Print and JSON mode end when the run settles, so the run waits here for running tasks and takes
