@@ -82,7 +82,7 @@ export const TOOL_MINUTES = 30;
 const MINUTE = 60_000;
 
 type StopBy = "parent" | "unconfirmed" | "user" | "shutdown";
-type Outcome = { status: "done"; report: string } | { status: "failed"; error: string } | { status: "stopped" };
+type Outcome = { status: "done"; report: string; cutOff?: boolean } | { status: "failed"; error: string } | { status: "stopped" };
 
 interface Live {
 	record: ChildRecord;
@@ -118,7 +118,7 @@ function addUsage(into: any, more: any): any {
 function outcomeOf(last: Last | undefined): Outcome {
 	if (last?.stopReason === "aborted") return { status: "stopped" };
 	if (last?.stopReason === "error") return { status: "failed", error: last.errorMessage ?? "the model request failed" };
-	return { status: "done", report: last?.text ?? "" };
+	return { status: "done", report: last?.text ?? "", ...(last?.stopReason === "length" ? { cutOff: true } : {}) };
 }
 
 export class Agents {
@@ -440,7 +440,7 @@ export class Agents {
 
 		const who = name(record.id, record.label);
 		let text: string | undefined;
-		if (outcome.status === "done") text = notes.finished(who, cut(outcome.report, record.file));
+		if (outcome.status === "done") text = notes.finished(who, cut(outcome.report, record.file)) + (outcome.cutOff ? `\n\n${notes.cutOff}` : "");
 		else if (outcome.status === "failed") text = notes.failed(who, outcome.error);
 		else if (by === "user") text = notes.stoppedByUser(who);
 		else if (by !== "parent" && by !== "shutdown") text = notes.stopped(who);

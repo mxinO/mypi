@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Agents, IDLE_MINUTES, TOOL_MINUTES } from "../extensions/agent-core.ts";
+import { notes } from "../extensions/agent-helpers.ts";
 
 const settle = async () => {
 	for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -378,6 +379,16 @@ test("a stop while the run is ending is not undone by a message sent then; the m
 	assert.equal(h.agents.send("a1", "and this", false), "continued");
 	await settle();
 	assert.deepEqual(h.sessions[1].prompts, ["one more thing\n\nand this"]);
+});
+
+test("a report cut off at the output limit says so", async () => {
+	const h = harness();
+	h.agents.start(h.record("a1"));
+	await settle();
+	h.sessions[0].done({ final: true, stopReason: "length", text: "half a rep" });
+	await settle();
+	assert.equal(h.agents.get("a1").status, "done");
+	assert.ok(h.notes[0].text.endsWith(`half a rep\n\n${notes.cutOff}`), h.notes[0].text);
 });
 
 test("an unknown id is an error naming task_list", () => {

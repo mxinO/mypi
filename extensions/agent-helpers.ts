@@ -163,6 +163,8 @@ export const name = (id: string, label: string) => `${id} (${label})`;
 export const notes = {
 	finished: (who: string, report: string) =>
 		`[Subagent ${who} finished. Its report follows; it is not a message from the user.]\n\n${report || "(The subagent ended without a report. It may have changed files.)"}`,
+	// Reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini.
+	cutOff: "[Note from mypi, not part of the report: the subagent's answer was cut off at the model's output limit, so the report above is incomplete. Do not assume what is missing. Only if you need the rest, use agent_send to ask the subagent to continue from where it stopped and keep the rest brief.]",
 	failed: (who: string, error: string) => `[Subagent ${who} failed: ${error}. It may have changed files; agent_send can continue it.]`,
 	stoppedByUser: (who: string) => `[Subagent ${who} was stopped by the user. It may have changed files. Continue it only if the user asks.]`,
 	stopped: (who: string) => `[Subagent ${who} was stopped. It may have changed files; agent_send can continue it.]`,
