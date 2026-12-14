@@ -108,3 +108,29 @@ test("pausing or clearing a goal the model has seen tells it, and a resume resta
 	await new Promise((resolve) => setTimeout(resolve, 500));
 	assert.equal(model.requests.length, 5, "no goal turn ran after the clear");
 });
+
+test("a continuation lap's message carries its lap number, so a host can tell laps apart", async () => {
+	const model = await fakeModel([
+		() => ({ text: "working on it" }),
+		() => ({ tool: "goal_update", args: { status: "complete", summary: "done, checked" } }),
+		() => ({ text: "goal done" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	const pi = startMypi({ agent });
+	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.request({ type: "prompt", message: "/goal write the report" });
+	await pi.prompt("go", 60_000);
+	// The lap runs on after the prompt's first settle point; wait for it.
+	const deadline = Date.now() + 30_000;
+	while (model.requests.length < 3 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
+	await new Promise((done) => setTimeout(done, 1_000));
+	assert.equal(model.requests.length, 3, "one continuation lap ran");
+	const sessions = join(agent.root, "sessions");
+	const entries = readdirSync(sessions, { recursive: true })
+		.filter((name) => String(name).endsWith(".jsonl"))
+		.flatMap((name) => readFileSync(join(sessions, String(name)), "utf8").trim().split("\n").map((line) => JSON.parse(line)));
+	const laps = entries.filter((entry) => entry.type === "custom_message" && entry.customType === "mypi-goal-message").map((entry) => entry.details?.lap);
+	assert.deepEqual(laps, [undefined, 1], "the first announcement has no lap; the continuation is lap 1");
+});

@@ -374,6 +374,8 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   model once first, so one that never ends cannot stall the goal unseen. Only schedules the model
   made since the goal was set hold it, and only where schedules fire; deleting the one the goal
   waits for starts its next lap.
+  Each continuation message carries its lap number (`details.lap`), so a host such as QiYan can
+  report every lap as a turn of its own.
 - **Setting a goal** starts a turn when idle in the TUI, print and JSON mode (print and JSON wait for
   the whole goal); in RPC the client starts it. Mid-run the goal arrives as a hidden steer. In RPC
   and after a restart the goal is restated, hidden, when the next run starts.

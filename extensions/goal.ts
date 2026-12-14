@@ -310,7 +310,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 			entries: [
 				...event.entries,
 				{ type: "custom", customType: GOAL_KIND, data: next },
-				{ type: "custom_message", customType: MESSAGE_KIND, content: text, display: false, details: { goalId: next.goalId } },
+				{ type: "custom_message", customType: MESSAGE_KIND, content: text, display: false, details: { goalId: next.goalId, lap: next.laps } },
 			],
 			continue: true,
 		};
@@ -368,7 +368,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 			waiting = [];
 			const next: Goal = { ...goal, laps: goal.laps + 1, updatedAt: Date.now() };
 			save(next);
-			pi.sendMessage(message(next, goalTexts.continuation(next), false), { triggerTurn: true });
+			pi.sendMessage({ ...message(next, goalTexts.continuation(next), false), details: { goalId: next.goalId, lap: next.laps } }, { triggerTurn: true });
 		},
 	};
 }
