@@ -30,7 +30,7 @@ const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // Programs that run the command given in their remaining arguments, with their options that take a
-// value. `env`, `timeout`, `find` and the shells are handled separately below.
+// value. `env`, `find`, `trap`, `su`, the shells and the two lists after this one are handled separately below.
 const WRAPPERS: Record<string, string[]> = {
 	sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T", "-R", "--user", "--group", "--host", "--prompt", "--chdir"],
 	doas: ["-u", "-C"],
@@ -43,6 +43,29 @@ const WRAPPERS: Record<string, string[]> = {
 	time: ["-f", "-o", "--format", "--output"],
 	stdbuf: ["-i", "-o", "-e"],
 	xargs: ["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter", "--arg-file"],
+	setsid: [],
+	busybox: [],
+	ionice: ["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"],
+	srun: [
+		"-A", "-c", "-C", "-d", "-D", "-e", "-G", "-i", "-J", "-L", "-m", "-M", "-n", "-N", "-o", "-p", "-q", "-r", "-S", "-t", "-T", "-w", "-W", "-x",
+		"--account", "--chdir", "--constraint", "--container-image", "--container-mounts", "--container-workdir", "--cpus-per-task", "--error",
+		"--export", "--gpus", "--gres", "--job-name", "--mem", "--nodelist", "--nodes", "--ntasks", "--output", "--partition", "--qos",
+		"--reservation", "--time",
+	],
+};
+// Wrappers whose options are followed by one argument before the command: a duration, a CPU mask, a
+// priority, a lock file.
+const BEFORE_COMMAND: Record<string, string[]> = {
+	timeout: ["-s", "-k", "--signal", "--kill-after"],
+	taskset: [],
+	chrt: [],
+	flock: ["-w", "-E", "--wait", "--timeout", "--conflict-exit-code"],
+};
+// Programs that run their remaining arguments, joined, as a shell script (`ssh` after the host).
+const JOINED: Record<string, string[]> = {
+	eval: [],
+	watch: ["-n", "--interval", "-q", "--equexit"],
+	ssh: ["-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-B"],
 };
 
 /** True when a shell script runs `rm` with a force option anywhere it can be read literally. */
@@ -69,8 +92,17 @@ function unwrap(argv: string[]): Program {
 		const args = words.slice(start + 1);
 		if (name !== undefined && name in WRAPPERS) {
 			words = args.slice(afterOptions(args, WRAPPERS[name]));
-		} else if (name === "timeout") {
-			words = args.slice(afterOptions(args, ["-s", "-k", "--signal", "--kill-after"]) + 1); // after the duration
+		} else if (name !== undefined && name in BEFORE_COMMAND) {
+			const at = afterOptions(args, BEFORE_COMMAND[name]) + 1;
+			// `flock FILE -c SCRIPT`
+			if (name === "flock" && (args[at] === "-c" || args[at] === "--command")) return { args: [], layers: layers + 1, split: args[at + 1] ?? "" };
+			words = args.slice(at);
+		} else if (name !== undefined && name in JOINED) {
+			const at = afterOptions(args, JOINED[name]) + (name === "ssh" ? 1 : 0);
+			return { args: [], layers: layers + 1, split: args.slice(at).join(" ") };
+		} else if (name === "su") {
+			const flag = args.findIndex((arg) => arg === "-c" || arg === "--command");
+			return { args: [], layers: layers + 1, split: flag < 0 ? "" : (args[flag + 1] ?? "") };
 		} else if (name === "env") {
 			let i = 0;
 			for (; i < args.length && (args[i].startsWith("-") || ASSIGNMENT.test(args[i])); i++) {
@@ -138,7 +170,19 @@ function afterOptions(args: string[], withValue: string[]): number {
 	let i = 0;
 	while (i < args.length && args[i].startsWith("-") && args[i] !== "-") {
 		if (args[i] === "--") return i + 1;
-		i += withValue.includes(args[i]) ? 2 : 1;
+		if (withValue.includes(args[i])) {
+			i += 2;
+			continue;
+		}
+		// A cluster of short options: the first that takes a value takes the rest of the word, or the
+		// next word when it is last (`sudo -iu root`, `sudo -uroot`).
+		let next = 1;
+		if (/^-[A-Za-z]{2,}/.test(args[i])) {
+			const letters = args[i].slice(1);
+			const at = [...letters].findIndex((letter) => withValue.includes(`-${letter}`));
+			if (at === letters.length - 1) next = 2;
+		}
+		i += next;
 	}
 	return i;
 }

@@ -98,6 +98,34 @@ test("forced rm the first review found unblocked is blocked", () => {
 	]) assert.equal(hasForcedRm(script), true, JSON.stringify(script));
 });
 
+test("forced rm behind more wrappers, a remote shell or eval is blocked", () => {
+	for (const script of [
+		"sudo -iu root rm -rf /tmp/x",
+		"sudo -u root -i rm -rf /tmp/x",
+		"sudo -uroot rm -rf /tmp/x",
+		"srun -Jtest rm -rf x",
+		"setsid rm -rf x",
+		"ionice -c 3 rm -rf x",
+		"taskset -c 0-3 rm -rf x",
+		"chrt -f 10 rm -rf x",
+		"flock /tmp/lock rm -rf x",
+		"flock -w 5 /tmp/lock -c 'rm -rf x'",
+		"busybox rm -rf x",
+		"srun -N 1 -p batch --gpus 8 rm -rf /scratch/x",
+		"srun --partition=batch rm -rf x",
+		"ssh host 'rm -rf /data/x'",
+		"ssh -p 2222 -o BatchMode=yes host rm -rf x",
+		"eval 'rm -rf x'",
+		"eval rm -rf x",
+		"su -c 'rm -rf x' root",
+		"watch -n 5 'rm -rf x'",
+		"timeout -s KILL 10 rm -rf x",
+	]) assert.equal(hasForcedRm(script), true, script);
+	for (const script of ["ssh host ls", "srun -N 2 python train.py", "eval \"$(ssh-agent -s)\"", "flock /tmp/lock make", "ssh host", "su - root"]) {
+		assert.equal(hasForcedRm(script), false, script);
+	}
+});
+
 test("text that only mentions rm -rf is allowed", () => {
 	for (const script of [
 		"git commit -m \"$(cat <<'EOF'\nDrop the rm -rf (it's unsafe)\nEOF\n)\"",

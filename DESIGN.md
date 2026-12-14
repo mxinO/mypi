@@ -178,11 +178,13 @@ even in their most permissive modes, keep two layers, and `extensions/command-gu
 - **A code guard, ported from Codex** (`is_dangerous_command.rs`; Codex refuses it outright when
   approvals are off). A `bash` command (foreground or background) that runs `rm` with `-f`/`--force` is blocked
   before it runs, including inside pipes, `&&`, `if`/`for`/function bodies, `$(...)`, backticks,
-  `<(...)`, `bash -c`, a here-document fed to a shell, `trap`, and wrappers with their options
-  (`sudo`, `doas`, `env`, `xargs`, `find -exec`, `timeout`, `nice`, `command`, `exec`, `time`). It
-  reads literal script text only: `rm -r` without force, `find -delete`, `git clean`, script files,
-  a script piped into a shell, `eval` and `$cmd -rf` pass. It is a guard against accidents, not a
-  sandbox. The popular Pi
+  `<(...)`, `bash -c`, a here-document fed to a shell, `trap`, `eval`, `su -c`, `watch`, a remote
+  command given to `ssh`, and wrappers with their options (`sudo`, `doas`, `env`, `xargs`,
+  `find -exec`, `timeout`, `nice`, `ionice`, `setsid`, `taskset`, `chrt`, `flock`, `srun`,
+  `busybox`, `command`, `exec`, `time`). It reads literal script text only: `rm -r` without force
+  (which, without a terminal, deletes without asking much as `-f` does), `find -delete`,
+  `git clean`, script files, a script piped or given as a here-string to a shell, shell functions
+  and `$cmd -rf` pass. It is a guard against accidents, not a sandbox. The popular Pi
   permission plugin (`@gotgenes/pi-permission-system`, ~23k lines, 51 majors, dialogs that deny
   in headless runs) is far larger than this one rule needs.
 - **One system-prompt rule** (~90 tokens), close to Claude Code's: deleting files the agent did not
