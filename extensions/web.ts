@@ -44,13 +44,15 @@ import { fetchPage, postResponses, reasonOf } from "./web-net.ts";
 
 const PARALLEL = 3;
 
-/** The API key of the configured provider, through Pi (auth.json, environment or a key command). */
-async function keyOf(ctx: ExtensionContext, provider: string): Promise<string> {
+/** The API key and headers of the configured provider, through Pi (auth.json, environment, a key command, models.json). */
+async function keyOf(ctx: ExtensionContext, provider: string): Promise<{ key: string; headers?: Record<string, string> }> {
 	const model = ctx.modelRegistry.getAll().find((each) => each.provider === provider);
 	if (!model) throw new Error(`Web tools need an API key for the "${provider}" provider, but Pi has no model of that provider. Tell the user; do not look for a key.`);
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 	if (!auth.ok || !auth.apiKey) throw new Error(`Web tools need an API key for the "${provider}" provider, and Pi has none. Tell the user; do not look for a key.`);
-	return auth.apiKey;
+	// A null value removes a header in Pi's own requests; here there is nothing to remove.
+	const headers = Object.fromEntries(Object.entries(auth.headers ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+	return { key: auth.apiKey, headers };
 }
 
 /** Runs `work` on each item, at most `limit` at a time, keeping the order. */
@@ -90,11 +92,11 @@ export default function (pi: ExtensionAPI) {
 			const settings = webService(webSettings(join(getAgentDir(), "settings.json")), "search");
 			const queries = [...new Set(params.queries.map((query) => query.trim()).filter(Boolean))].slice(0, MAX_QUERIES);
 			if (queries.length === 0) throw new Error("Give at least one non-empty query.");
-			const key = await keyOf(ctx, settings.authProvider);
+			const { key, headers } = await keyOf(ctx, settings.authProvider);
 			const results = await pool(queries, PARALLEL, async (query): Promise<SearchResult | { error: string }> => {
 				try {
 					const body = searchRequest(settings.model, query, strings(params.allowed_domains), strings(params.blocked_domains));
-					return searchResultOf(await postResponses(body, { endpoint: settings.endpoint, key, signal }));
+					return searchResultOf(await postResponses(body, { endpoint: settings.endpoint, key, headers, signal }));
 				} catch (error) {
 					return { error: reasonOf(error) };
 				}
@@ -120,7 +122,7 @@ export default function (pi: ExtensionAPI) {
 			// Read the key first, so a missing one fails before the page is fetched.
 			// Only an answer needs the service; a plain fetch works without any setup.
 			const service = question ? webService(settings, "answer") : undefined;
-			const key = service ? await keyOf(ctx, service.authProvider) : undefined;
+			const auth = service ? await keyOf(ctx, service.authProvider) : undefined;
 			const page = await fetchPage(params.url.trim(), { signal, allowedDomains: settings.allowedDomains, blockedDomains: settings.blockedDomains });
 			const kind = pageKind(page.contentType, page.bytes);
 			if (!kind) throw new Error(`${page.url} is ${page.contentType ?? "of an unknown type"}, which cannot be read as text.`);
@@ -134,7 +136,7 @@ export default function (pi: ExtensionAPI) {
 				throw new Error(`Reading ${page.url} as ${kind} failed: ${reasonOf(error)}`);
 			}
 			if (question) {
-				const response = await postResponses(answerRequest(service!.answerModel, question, page.url, markdown), { endpoint: service!.endpoint, key: key!, signal });
+				const response = await postResponses(answerRequest(service!.answerModel, question, page.url, markdown), { endpoint: service!.endpoint, key: auth!.key, headers: auth!.headers, signal });
 				const answer = answerOf(response);
 				if (!answer) throw new Error(`The answer model returned no text for ${page.url}.`);
 				return text(answerResult(page.url, answer, markdown.length), { url: page.url });

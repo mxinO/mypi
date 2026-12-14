@@ -142,6 +142,8 @@ export async function fetchPage(raw: string, options: FetchOptions = {}): Promis
 export interface HubOptions {
 	endpoint: string;
 	key: string;
+	/** The provider's own headers (models.json), sent with the key. */
+	headers?: Record<string, string>;
 	signal?: AbortSignal;
 	/** Longest wait for the next bytes of the response. */
 	idleMs?: number;
@@ -152,6 +154,9 @@ export interface HubOptions {
 // The endpoint is the user's own configuration, so the environment's proxy is honoured for it (unlike
 // for fetched pages).
 let hubDispatcher: EnvHttpProxyAgent | undefined;
+
+/** The most of a service response read: a streamed answer with its events is far smaller. */
+export const SERVICE_CHARS = 20_000_000;
 
 /** A body as text, failing when no bytes arrive for `idleMs`: a streamed search stays alive while it streams. */
 async function readIdle(body: ReadableStream<Uint8Array> | null, idleMs: number, abort: AbortController): Promise<string> {
@@ -171,6 +176,12 @@ async function readIdle(body: ReadableStream<Uint8Array> | null, idleMs: number,
 			if (done) break;
 			arm();
 			text += decoder.decode(value, { stream: true });
+			if (text.length > SERVICE_CHARS) {
+				const error = new Error(`the service's response passed ${SERVICE_CHARS} characters`);
+				// Ends the request, and with it the connection.
+				abort.abort(error);
+				throw error;
+			}
 		}
 		return text + decoder.decode();
 	} finally {
@@ -192,7 +203,7 @@ export async function postResponses(body: object, options: HubOptions): Promise<
 			method: "POST",
 			dispatcher: hubDispatcher,
 			signal: AbortSignal.any(signals),
-			headers: { authorization: `Bearer ${options.key}`, "content-type": "application/json", accept: "text/event-stream, application/json" },
+			headers: { ...options.headers, authorization: `Bearer ${options.key}`, "content-type": "application/json", accept: "text/event-stream, application/json" },
 			body: JSON.stringify(body),
 		});
 		clearTimeout(waiting);

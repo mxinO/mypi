@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { blockedAddress } from "../extensions/web-core.ts";
-import { checkedLookup, fetchPage, postResponses } from "../extensions/web-net.ts";
+import { checkedLookup, fetchPage, postResponses, SERVICE_CHARS } from "../extensions/web-net.ts";
 
 let server;
 let base;
@@ -106,6 +106,32 @@ test("a Responses stream stays alive while bytes arrive, and times out when they
 	await assert.rejects(postResponses({}, { endpoint: `${base}/v1`, key: "k", idleMs: 300 }), /timed out/);
 	routes.set("/v1/responses", () => {});
 	await assert.rejects(postResponses({}, { endpoint: `${base}/v1`, key: "k", idleMs: 300 }), /timed out/);
+});
+
+test("Responses calls send the provider's headers, the key last, and stop reading a huge response", async () => {
+	let seen;
+	routes.set("/v1/responses", (request, response) => {
+		seen = request.headers;
+		response.writeHead(200, { "content-type": "application/json" });
+		response.end(JSON.stringify({ status: "completed", output: [] }));
+	});
+	await postResponses({}, { endpoint: `${base}/v1`, key: "k1", headers: { "x-org": "team", authorization: "Bearer other" } });
+	assert.equal(seen["x-org"], "team");
+	assert.equal(seen.authorization, "Bearer k1");
+	const chunk = "x".repeat(1 << 20);
+	routes.set("/v1/responses", (_request, response) => {
+		response.writeHead(200, { "content-type": "text/event-stream" });
+		let sent = 0;
+		const more = () => {
+			while (sent < 30 && !response.destroyed) {
+				sent++;
+				if (!response.write(chunk)) return response.once("drain", more);
+			}
+			response.end();
+		};
+		more();
+	});
+	await assert.rejects(postResponses({}, { endpoint: `${base}/v1`, key: "k1" }), new RegExp(`passed ${SERVICE_CHARS} characters`));
 });
 
 test("Responses calls send the key, parse the stream and keep the key out of errors", async () => {
