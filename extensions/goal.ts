@@ -146,6 +146,15 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		await commandCtx.waitForIdle();
 	}
 
+	// The model was told to work toward the goal until it is achieved; when the user stops a goal it has
+	// seen, a hidden note says so: at its next step during a run, or with the next prompt. A later
+	// resume then restates the goal, as RPC's resume starts no turn of its own.
+	function tellStopped(current: Goal, text: string) {
+		if (seenGoalId !== current.goalId) return;
+		pi.sendMessage(message(current, text, false), running ? { deliverAs: "steer" } : { triggerTurn: false });
+		announcedGoalId = undefined;
+	}
+
 	function register() {
 		if (registered) return;
 		registered = true;
@@ -166,6 +175,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 					}
 					case "pause":
 						if (goal?.status !== "active") return report(commandCtx, describe(goal), "info");
+						tellStopped(goal, goalTexts.paused);
 						return save(withStatus(goal, "paused", command.reason ?? "paused by the user", now));
 					case "resume": {
 						if (!goal || goal.status === "complete" || (goal.status === "active" && running)) return report(commandCtx, describe(goal), "info");
@@ -177,6 +187,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 					}
 					case "clear":
 						if (!goal) return report(commandCtx, describe(goal), "info");
+						if (goal.status === "active") tellStopped(goal, goalTexts.cleared);
 						save(undefined);
 						return;
 				}

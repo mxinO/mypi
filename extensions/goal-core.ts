@@ -35,6 +35,8 @@ export const goalTexts = {
 		ids.length === 1
 			? `Your schedule ${ids[0]} is still to run. Once you end your turn, the goal waits until it runs, so end your turn only when waiting is all that is left. If you created it for this goal and the goal no longer needs it, delete it with task_stop; keep it if the user asked for it.`
 			: `Your schedules ${ids.join(", ")} are still to run. Once you end your turn, the goal waits until one runs, so end your turn only when waiting is all that is left. Use task_stop to delete any you created for this goal that it no longer needs; keep any the user asked for.`,
+	paused: "[The user paused the goal. Do no more work toward it unless the user asks.]",
+	cleared: "[The user cleared the goal. Do no more work toward it unless the user asks.]",
 	noGoal: "There is no active goal; nothing was updated.",
 	changed: "The goal changed, so nothing was updated. Continue with the new goal.",
 	marked: (status: GoalStatus) =>

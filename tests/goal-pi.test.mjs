@@ -60,3 +60,51 @@ test("goal_update is offered in every request, goal or not, and refuses without 
 		"tool declarations are byte-identical, so the cached prefix holds",
 	);
 });
+
+test("pausing or clearing a goal the model has seen tells it, and a resume restates the goal", async () => {
+	const model = await fakeModel([
+		// The goal's first turn: a command that runs while the user pauses the goal.
+		() => ({ tool: "bash", args: { command: "sleep 2" } }),
+		() => ({ text: "stopping" }),
+		// After /goal resume, the host's next prompt; then the goal's next lap, cleared mid-command.
+		() => ({ text: "resumed" }),
+		() => ({ tool: "bash", args: { command: "sleep 2" } }),
+		() => ({ text: "stopping again" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	const pi = startMypi({ agent });
+	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	const said = (request, text) => JSON.stringify(request.messages).split(JSON.stringify(text).slice(1, -1)).length - 1;
+	const until = async (what, done) => {
+		const deadline = Date.now() + 30_000;
+		while (!done()) {
+			if (Date.now() > deadline) throw new Error(`${what} never happened`);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+	};
+	const commandStarted = (begin) => () => pi.events.some((event, at) => at >= begin && event.type === "tool_execution_start");
+
+	await pi.request({ type: "prompt", message: "/goal write the report" });
+	let begin = pi.events.length;
+	const run = pi.prompt("go", 60_000);
+	await until("the first command", commandStarted(begin));
+	await pi.request({ type: "prompt", message: "/goal pause" });
+	await run;
+	assert.equal(said(model.requests[0], goalTexts.paused), 0);
+	assert.equal(said(model.requests[1], goalTexts.paused), 1, "the pause reached the model at its next step");
+
+	// RPC: a resume starts no turn; the host's next prompt restates the goal after the pause note.
+	await pi.request({ type: "prompt", message: "/goal resume" });
+	begin = pi.events.length;
+	await pi.request({ type: "prompt", message: "back" });
+	await until("the goal's next lap", commandStarted(begin));
+	const first = goalTexts.first("write the report");
+	assert.equal(said(model.requests[2], first), 2, "the goal was restated after the pause");
+	await pi.request({ type: "prompt", message: "/goal clear" });
+	await until("the last request", () => model.requests.length === 5);
+	assert.equal(said(model.requests[4], goalTexts.cleared), 1, "the clear reached the model at its next step");
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	assert.equal(model.requests.length, 5, "no goal turn ran after the clear");
+});

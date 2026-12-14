@@ -365,6 +365,9 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   and after a restart the goal is restated, hidden, when the next run starts.
 - **Stale calls:** every goal message carries its `goalId`; `goal_update` is refused until a request
   has carried the current one, so a call meant for a replaced goal cannot end the new one.
+- **Stopping:** `/goal pause` or `/goal clear` on an active goal the model has seen adds a hidden
+  note saying so (a steer mid-run, otherwise read with the next prompt), since the goal's messages
+  told it to work until the goal is achieved.
 - **Esc** pauses the goal in the TUI. In RPC, print and JSON an abort leaves it active (an RPC
   host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart).
 - **The tool is always on**, goal or not, and refuses a call without an active goal. Switching it
