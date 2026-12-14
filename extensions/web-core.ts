@@ -152,8 +152,9 @@ export function blockedAddress(address: string): string | undefined {
 		if (zeros(6) && g[6] === 0 && g[7] <= 1) return "a private, local or reserved address";
 		return blockedV4(embedded(g[6], g[7])) ? "a private, local or reserved address" : undefined;
 	}
-	// 64:ff9b::/96 (NAT64) and 2002::/16 (6to4) reach the IPv4 address they carry.
-	if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((group) => group === 0)) {
+	// 64:ff9b::/96 (NAT64), ::ffff:0:0:0/96 (SIIT) and 2002::/16 (6to4) reach the IPv4 address they carry.
+	const siit = zeros(4) && g[4] === 0xffff && g[5] === 0;
+	if (siit || (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((group) => group === 0))) {
 		return blockedV4(embedded(g[6], g[7])) ? "a private, local or reserved address" : undefined;
 	}
 	if (g[0] === 0x2002) return blockedV4(embedded(g[1], g[2])) ? "a private, local or reserved address" : undefined;
@@ -164,6 +165,7 @@ export function blockedAddress(address: string): string | undefined {
 		(g[0] & 0xff00) === 0xff00 || // ff00::/8 multicast
 		(g[0] === 0x2001 && g[1] === 0x0db8) || // 2001:db8::/32 documentation
 		(g[0] === 0x2001 && g[1] === 0) || // 2001::/32 Teredo
+		(g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) || // 64:ff9b:1::/48 local-use NAT64
 		(g[0] === 0x100 && zeros(4)); // 100::/64 discard
 	return private6 ? "a private, local or reserved address" : undefined;
 }

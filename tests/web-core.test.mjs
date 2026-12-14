@@ -66,11 +66,11 @@ test("private, local and reserved addresses are refused; public ones pass", () =
 		"192.168.1.1", "198.18.0.1", "224.0.0.1", "255.255.255.255", "192.0.2.1",
 		"::", "::1", "fc00::1", "fd12:3456::1", "fe80::1", "fec0::1", "ff02::1",
 		"::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1", "::127.0.0.1",
-		"2001:0:4136:e378::1", "192.88.99.1", "64:ff9b::a9fe:a9fe", "64:ff9b::10.0.0.1", "2002:0a00:0001::1", "2002:c0a8:0101::", "[::1]", "fe80::1%eth0",
+		"2001:0:4136:e378::1", "192.88.99.1", "64:ff9b::a9fe:a9fe", "64:ff9b::10.0.0.1", "::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1", "64:ff9b:1::a00:1", "2002:0a00:0001::1", "2002:c0a8:0101::", "[::1]", "fe80::1%eth0",
 	]) {
 		assert.ok(blockedAddress(address), `${address} is refused`);
 	}
-	for (const address of ["8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::8.8.8.8", "2002:0808:0808::1"]) {
+	for (const address of ["8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::8.8.8.8", "::ffff:0:808:808", "2002:0808:0808::1"]) {
 		assert.equal(blockedAddress(address), undefined, `${address} is public`);
 	}
 	assert.ok(blockedAddress("example.com"), "a name is not an address");
