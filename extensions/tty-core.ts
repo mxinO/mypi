@@ -18,6 +18,8 @@ export const TYPED_MARK = "[user input hidden]";
 
 const ESC = "\x1b";
 const CARRY_MAX = 4096;
+/** A line kept open for cursor moves up to this many characters, then written with a line break. */
+const LINE_MAX = 4096;
 
 /**
  * Turns a terminal's output into lines as a person would see them: `\r` returns to the line start so
@@ -64,6 +66,8 @@ export class LineCleaner {
 			else if (char === "\b") this.col = Math.max(0, this.col - 1);
 			else if (char === "\t" || code >= 0x20) {
 				if (code !== 0x7f && !(code >= 0x80 && code < 0xa0)) this.put(char);
+				// A very long line (minified JSON, say) is broken, so each chunk costs the same.
+				if (this.line.length >= LINE_MAX && this.col >= this.line.length) out += this.commit();
 			}
 		}
 		return out;

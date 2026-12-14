@@ -219,3 +219,15 @@ test("editing keys the guard does not model block a line that mentions rm", () =
 	assert.equal(guardSend("", "rm -r x\x1b[D\x1b[Df\n").blocked, true);
 	assert.equal(guardSend("", "ls\x1b[A\n").blocked, false);
 });
+
+test("a very long line with no newline costs the same per chunk, and keeps every character", () => {
+	let logged = "";
+	const term = new Term((text) => (logged += text));
+	const chunk = "x".repeat(4096);
+	const started = Date.now();
+	for (let index = 0; index < 512; index++) term.push(chunk);
+	// Before the line was broken, 2 MB on one line took about 6 s.
+	assert.ok(Date.now() - started < 1500, `${Date.now() - started}ms`);
+	term.push("\n");
+	assert.equal(logged.replaceAll("\n", "").length, 512 * 4096);
+});
