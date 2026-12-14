@@ -21,6 +21,7 @@ import { dedupe, KIND, name, notes } from "./agent-helpers.ts";
 import { CHILD_FLAG, type Hub, registerSubagents, result } from "./agent.ts";
 import { type ShellRecord, Shells, shellNotes } from "./shell-core.ts";
 import { shellTool } from "./shell.ts";
+import { registerCompactionNote } from "./compaction.ts";
 import { registerGoal } from "./goal.ts";
 import { registerSchedules } from "./schedule.ts";
 import { scheduleTexts } from "./schedule-core.ts";
@@ -252,6 +253,19 @@ export default function (pi: ExtensionAPI) {
 	// one-shot run waiting; the model's own hold an active goal (above).
 	const schedules = registerSchedules(pi, { child: () => pi.getFlag(CHILD_FLAG) === true, changed: () => goals.recheck() });
 	hub.forkMessages = schedules.rewrite;
+	registerCompactionNote(pi, () => ({
+		goal: goals.objective(),
+		running: [
+			...shells
+				.list()
+				.filter((record) => record.status === "running")
+				.map((record) => `${name(record.id, record.label)}: background command; output: ${record.file}`),
+			...agents
+				.list()
+				.filter((record) => record.status === "running" || record.status === "queued")
+				.map((record) => `${name(record.id, record.label)}: subagent`),
+		],
+	}));
 
 	const listText = () =>
 		[
