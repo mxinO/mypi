@@ -119,6 +119,8 @@ function outcomeOf(last: Last | undefined): Outcome {
 
 export class Agents {
 	private readonly live = new Map<string, Live>();
+	// The highest id number handed out by nextId.
+	private issued = 0;
 	private readonly queue;
 	private readonly backend: Backend;
 	private readonly now: () => number;
@@ -157,9 +159,14 @@ export class Agents {
 		}
 	}
 
+	/**
+	 * A new id, never one handed out before: a call with `isolation` awaits git between taking its id and
+	 * starting, so a parallel call must not take the same one.
+	 */
 	nextId(): string {
 		const used = [...this.live.keys()].map((id) => Number(id.slice(1)) || 0);
-		return `a${Math.max(0, ...used) + 1}`;
+		this.issued = Math.max(this.issued, ...used) + 1;
+		return `a${this.issued}`;
 	}
 
 	get(id: string): ChildRecord | undefined {

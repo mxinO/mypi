@@ -424,3 +424,12 @@ test("a forked child's task is marked as its own", async () => {
 	await settle();
 	assert.equal(h.sessions[0].prompts[0], "[The conversation above is another agent's, kept for context. You are its subagent: any request above to use subagents is already fulfilled by you. Do only the task below, yourself; you cannot start subagents.]\n\ndo a1");
 });
+
+test("ids taken before their children start are never handed out twice", () => {
+	const h = harness();
+	// Two calls with isolation each take an id, then await git before starting.
+	const first = h.agents.nextId();
+	const second = h.agents.nextId();
+	assert.notEqual(first, second);
+	assert.deepEqual([first, second], ["a1", "a2"]);
+});
