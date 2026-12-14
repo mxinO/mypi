@@ -99,3 +99,30 @@ test("a compaction inside a run puts the note into the very next request of that
 	assert.ok(!text(notes[0]).includes("<goal>"), "no goal, no goal part");
 	assert.equal(text(next.at(-1)).startsWith("[After compaction"), true, "the note follows the kept messages; nothing new came after the compaction yet");
 });
+
+test("a background end queued during a run that compacts reaches the model once", async () => {
+	const model = await fakeModel([
+		() => ({ tool: "bash", args: { command: "sleep 0.2", run_in_background: true } }),
+		// The end arrives while this runs, so it waits in Pi's queue; this output then makes Pi compact.
+		() => ({ tool: "bash", args: { command: "sleep 1; seq 100000 106000" } }),
+		() => ({ text: "SUMMARY-IN-RUN" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	const modelsPath = join(agent.agentDir, "models.json");
+	const models = JSON.parse(readFileSync(modelsPath, "utf8"));
+	models.providers.fake.models[0].contextWindow = 10000;
+	writeFileSync(modelsPath, JSON.stringify(models));
+	const settingsPath = join(agent.agentDir, "settings.json");
+	writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), compaction: { reserveTokens: 4000, keepRecentTokens: 1 } }));
+	cleanups.push(model.close, () => agent.cleanup());
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	const events = await pi.prompt("go", 120_000);
+	assert.ok(events.some((event) => event.type === "compaction_end" && event.reason === "threshold" && !event.aborted), "a threshold compaction ran");
+	// Anything queued twice would arrive after this run as well.
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	const ends = pi.events.filter((event) => event.type === "message_end" && event.message.role === "custom" && /Background command b1 .*exited/.test(text(event.message)));
+	assert.equal(ends.length, 1, `the end was delivered ${ends.length} times`);
+});
