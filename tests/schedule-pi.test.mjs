@@ -443,3 +443,32 @@ test("schedules due together while idle go out in one run, and each is confirmed
 	const shown = pi.events.filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
 	assert.ok(!shown.some((text) => /dropped/.test(text)), shown.join("\n"));
 });
+
+test("under a goal, runs a recurring check-back starts count toward the idle limit, so it cannot hold the goal for good", async () => {
+	const every = "*/5 * * * *";
+	const model = await fakeModel([
+		() => ({ tool: "schedule_create", args: { cron: every, recurring: true, prompt: "Check the job." } }),
+		() => ({ text: "submitted" }),
+		// Lap 1, which names the schedule; then the goal waits for it.
+		() => ({ text: "waiting for the check-back" }),
+		// Three check-backs that do nothing.
+		() => ({ text: "still waiting" }),
+		() => ({ text: "still waiting" }),
+		() => ({ text: "still waiting" }),
+	]);
+	const { pi, jump } = start(model);
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.request({ type: "prompt", message: "/goal train the model" });
+	await pi.prompt("go", 60_000);
+	await settleAt(model, 3);
+	assert.equal(model.requests.length, 3, "one lap, then the goal waits");
+	for (const count of [4, 5, 6]) {
+		jump(every);
+		await nextRunEvents(pi);
+		await settleAt(model, count);
+		assert.equal(model.requests.length, count, "a check-back starts no extra lap");
+	}
+	await pi.request({ type: "prompt", message: "/goal" });
+	const notes = pi.events.filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
+	assert.ok(notes.some((text) => /Goal \(blocked.*no tool calls in 3 turns in a row/.test(text)), notes.join("\n"));
+});

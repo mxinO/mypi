@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
+import { SCHEDULED_PROMPT_KIND } from "./schedule.ts";
 import {
 	countLap,
 	describe,
@@ -55,7 +56,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	let ctx: ExtensionContext | undefined;
 	let goal: Goal | undefined;
 	const counters: LapCounters = { failed: 0, idle: 0 };
-	let lap = { tools: 0, updated: false };
+	let lap = { tools: 0, updated: false, scheduled: false };
 	// The goal id the model has seen in a request, and the one announced in this process.
 	let seenGoalId: string | undefined;
 	let announcedGoalId: string | undefined;
@@ -106,7 +107,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	const resetCounters = () => {
 		counters.failed = 0;
 		counters.idle = 0;
-		lap = { tools: 0, updated: false };
+		lap = { tools: 0, updated: false, scheduled: false };
 		named.clear();
 		waiting = [];
 	};
@@ -242,6 +243,10 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	pi.on("tool_execution_start", () => {
 		lap.tools++;
 	});
+	pi.on("message_end", (event) => {
+		const message = event.message as any;
+		if (message.role === "custom" && message.customType === SCHEDULED_PROMPT_KIND) lap.scheduled = true;
+	});
 	pi.on("agent_start", () => {
 		running = true;
 		started = true;
@@ -256,7 +261,7 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	// The loop. Registered after tasks.ts's own boundary handler, so it runs second and sees its result.
 	pi.on("agent_before_settle", (event) => {
 		const done = lap;
-		lap = { tools: 0, updated: false };
+		lap = { tools: 0, updated: false, scheduled: false };
 		if (!enabled || goal?.status !== "active" || event.continue) return;
 		// Subagents running or task messages on the way: those start the next turn.
 		const busy = host.busy(goal.since);
@@ -267,9 +272,12 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		// first: one that never ends (a server) must not stall the goal unseen.
 		const unnamed = busy.commands.filter((command) => !named.has(command));
 		const unnamedScheduled = busy.scheduled.filter((id) => !named.has(id));
-		if (!unnamed.length && !unnamedScheduled.length && waiting.length) return void (waiting.join() !== before && status());
+		const held = !unnamed.length && !unnamedScheduled.length && waiting.length > 0;
+		// A run a schedule started still counts toward the idle limit, so a recurring check-back the
+		// goal no longer needs cannot hold it for the schedule's whole life.
+		const reason = !held || done.scheduled ? countLap(counters, { failed: event.outcome === "error", tools: done.tools, updated: done.updated }) : undefined;
+		if (held && !reason) return void (waiting.join() !== before && status());
 		waiting = [];
-		const reason = countLap(counters, { failed: event.outcome === "error", tools: done.tools, updated: done.updated });
 		if (reason) {
 			const ended = withStatus(goal, "blocked", reason, Date.now());
 			goal = ended;
