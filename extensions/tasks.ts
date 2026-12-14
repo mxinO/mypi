@@ -186,8 +186,8 @@ export default function (pi: ExtensionAPI) {
 			send(entry.note, index === entries.length - 1 && !event.aborted && entry.tries <= MAX_WAKES, entry.details);
 		});
 	});
-	// The note after a compaction, registered before the re-send below so it sits right after the kept
-	// messages. It reads goals when a compaction happens, after registration finishes.
+	// The note after a compaction. It reads goals when a compaction happens, after registration finishes.
+	// Compaction keeps Pi's queue, so notifications waiting in it are not sent again here.
 	registerCompactionNote(pi, () => ({
 		goal: goals.objective(),
 		running: [
@@ -201,9 +201,6 @@ export default function (pi: ExtensionAPI) {
 				.map((record) => `${name(record.id, record.label)}: subagent`),
 		],
 	}));
-	pi.on("session_compact", () => {
-		for (const entry of pending.values()) send(entry.note, entry.tries < MAX_WAKES, entry.details);
-	});
 
 	// Print and JSON mode end when the run settles, so the run waits here for running tasks and takes
 	// their notifications as messages. Commands left running (say, a server) are named to the model once,
