@@ -78,7 +78,7 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
 | Wait | none: the report starts a turn | `wait_agent` | none: the report starts a turn |
 | Steer, interrupt | `SendMessage` | `send_input`, `interrupt` | `agent_send`, `interrupt` |
 | Continue a finished or stopped child | `SendMessage` | `send_input` / `resume_agent` | `agent_send` (reopens its saved session) |
-| Stop | `TaskStop` | `close_agent` | `task_stop` (shared with background commands); the user: `/tasks stop <id>` |
+| Stop | `TaskStop` | `close_agent` | `task_stop` (shared with background commands); the user: `/tasks stop <id>`, or `/tasks stop all` for every background command and subagent, whose ends the model is shown with the next message instead of in a run of their own |
 | List | `/tasks` | `list_agents` | `task_list` (status, latest activity, session file); `/tasks` |
 | Isolation | `isolation: "worktree"` | cloud | `isolation: "worktree"` |
 | Depth, concurrency | 1 | limits | 1; 8 running, the rest queued |

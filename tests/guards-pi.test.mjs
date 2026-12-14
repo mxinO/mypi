@@ -394,3 +394,24 @@ test("after a compaction, a file read before it must be read again before an edi
 	assert.equal(lastToolResult(model.requests[4]), guardTexts.notRead(file, "edit"));
 	assert.equal(readFileSync(file, "utf8"), "beta\n");
 });
+
+test("/tasks stop all stops every background command; the model hears of it with the next message, not in a run of its own", async () => {
+	const { model, pi } = await session([
+		() => ({ tool: "bash", args: { command: "sleep 60", run_in_background: true } }),
+		() => ({ tool: "bash", args: { command: "sleep 60", run_in_background: true } }),
+		() => ({ text: "started" }),
+		() => ({ text: "ok" }),
+	]);
+	await pi.prompt("go", 60_000);
+	const from = pi.events.length;
+	const notices = () => pi.events.slice(from).filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
+	await pi.request({ type: "prompt", message: "/tasks stop all" }, 60_000);
+	assert.deepEqual(notices(), ["Stopped b1, b2."]);
+	await new Promise((resolve) => setTimeout(resolve, 1_500));
+	assert.equal(model.requests.length, 3, "no run started for the stops");
+	await pi.prompt("anything running?", 60_000);
+	const sent = JSON.stringify(model.requests[3].messages);
+	assert.ok(sent.includes("b1") && sent.includes("stopped by the user"), sent.slice(-1500));
+	await pi.request({ type: "prompt", message: "/tasks stop all" }, 60_000);
+	assert.equal(notices().at(-1), "Nothing is running.");
+});

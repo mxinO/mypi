@@ -69,6 +69,9 @@ export default function (pi: ExtensionAPI) {
 	// Print and JSON mode: notifications the settle waiter hands to the run.
 	const printQueue: Note[] = [];
 	let wake = () => {};
+	// Stopped by `/tasks stop all`: the user stopped everything, so each end is shown with the next
+	// message rather than starting a run of its own.
+	const quiet = new Set<string>();
 
 	const send = (note: Note, triggerTurn: boolean, details: object = {}) =>
 		pi.sendMessage({ customType: KIND, content: note.text, display: true, details: { key: note.key, ...details } }, { deliverAs: "followUp", triggerTurn });
@@ -84,6 +87,11 @@ export default function (pi: ExtensionAPI) {
 			if (oneShot) {
 				printQueue.push(note);
 				wake();
+				return;
+			}
+			if (quiet.delete(note.key.split(":")[0] ?? "")) {
+				pending.set(note.key, { note, tries: MAX_WAKES });
+				pi.sendMessage({ customType: KIND, content: note.text, display: true, details: { key: note.key } }, { deliverAs: "nextTurn" });
 				return;
 			}
 			pending.set(note.key, { note, tries: 0 });
@@ -383,7 +391,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("tasks", {
-		description: "List this session's background commands, subagents and schedules; /tasks stop <id> stops or deletes one; /tasks send <id> types a line into a tty command",
+		description: "List this session's background commands, subagents and schedules; /tasks stop <id> stops or deletes one; /tasks stop all stops every background command and subagent; /tasks send <id> types a line into a tty command",
 		handler: async (args, commandCtx) => {
 			const [verb, id] = args.trim().split(/\s+/);
 			if (verb === "send" && id) {
@@ -395,6 +403,17 @@ export default function (pi: ExtensionAPI) {
 				const error = shells.send(id, `${line}\n`, false);
 				commandCtx.ui.notify(error ?? `Sent to ${id}.`, error ? "error" : "info");
 				return;
+			}
+			if (verb === "stop" && id === "all") {
+				const ids = [
+					...shells.list().filter((record) => record.status === "running").map((record) => record.id),
+					...agents.list().filter((record) => record.status === "running" || record.status === "queued").map((record) => record.id),
+				];
+				for (const each of ids) quiet.add(each);
+				// Each end is reported before its stop resolves, so what is left in `quiet` never ended here.
+				await Promise.allSettled(ids.map((each) => (shells.get(each) ? shells.stop(each, "user") : agents.stop(each, "user"))));
+				for (const each of ids) quiet.delete(each);
+				return commandCtx.ui.notify(ids.length ? `Stopped ${ids.join(", ")}.` : "Nothing is running.", "info");
 			}
 			if (verb === "stop" && id) {
 				const removed = schedules.remove(id, "user");
