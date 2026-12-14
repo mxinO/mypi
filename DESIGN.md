@@ -426,7 +426,7 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
 
 | | Claude Code | mypi |
 |---|---|---|
-| Search | `WebSearch {query, allowed_domains, blocked_domains}` | `web_search {queries (1-4), allowed_domains, blocked_domains}`: one Responses call per query, three at a time; an answer (cut at 8000 characters) and every source, cited first, `utm_source` removed |
+| Search | `WebSearch {query, allowed_domains, blocked_domains}` | `web_search {queries (1-4), allowed_domains, blocked_domains}`: one Responses call per query, three at a time; an answer (cut at 8000 characters) and its sources: every one it cites, then others up to 10, with a line counting the rest; `utm_source` removed |
 | Fetch | `WebFetch {url, prompt}`: a small model answers the prompt from the page | `web_fetch {url, prompt?}`: with `prompt`, the answer model answers from the page (labelled as derived, not checked); without, a page of up to 2000 characters as markdown; a longer one goes to a private temp file and only its first 2000 characters and the file's path are returned, so a large page enters the context only as far as the model reads it |
 
 - **Configuration** is `mypi.web` in the user's global `settings.json` (never a project's, since a
