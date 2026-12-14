@@ -149,11 +149,17 @@ test("requests carry the filters, sources and streaming, and never tools for ans
 	assert.equal(sneaky.match(/<\/page\s*>/gi).length, 1, "nor in another case or spacing");
 });
 
-test("search output cuts long answers but keeps every source", () => {
+test("search output cuts long answers, and keeps every cited source but only the first others", () => {
 	const sources = Array.from({ length: 30 }, (_, index) => ({ title: `T${index}`, url: `https://s${index}.example/` }));
-	const out = formatSearch("q", { answer: "x".repeat(ANSWER_CHARS + 100), sources });
+	const out = formatSearch("q", { answer: "x".repeat(ANSWER_CHARS + 100), sources, cited: 3 });
 	assert.match(out, /\[Answer cut at 8000 characters\.\]/);
-	assert.ok(out.includes("https://s29.example/"));
+	assert.ok(out.includes("https://s9.example/") && !out.includes("https://s10.example/"), out);
+	assert.ok(out.endsWith("\n(20 more sources the answer did not cite were left out.)"), out.slice(-120));
+	const cited = formatSearch("q", { answer: "a", sources, cited: 12 });
+	assert.ok(cited.includes("https://s11.example/") && !cited.includes("https://s12.example/"));
+	assert.ok(cited.endsWith("(18 more sources the answer did not cite were left out.)"));
+	assert.ok(formatSearch("q", { answer: "a", sources: sources.slice(0, 4), cited: 1 }).endsWith("https://s3.example/"), "nothing left out, no note");
+	assert.match(answerResult("https://x/", "y".repeat(ANSWER_CHARS + 1)), /\[Answer cut at 8000 characters\.\]$/, "a fetched page's answer is cut too");
 	assert.equal(formatSearch("q", { error: "it timed out" }), "## q\nSearch failed: it timed out");
 });
 
