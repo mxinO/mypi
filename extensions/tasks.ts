@@ -98,12 +98,15 @@ export default function (pi: ExtensionAPI) {
 			wake();
 		},
 	};
-	const agents = registerSubagents(pi, hub);
 	const shells = new Shells({
 		notify: (note) => hub.notify(note),
 		persist: (record) => pi.appendEntry(SHELL_KIND, record),
 		changed: () => hub.changed(),
 	});
+	// Before the subagents' shutdown handler, which can take seconds: a command Pi killed on SIGTERM or
+	// SIGHUP is reported as stopped by the restart once this has run.
+	pi.on("session_shutdown", () => shells.closing());
+	const agents = registerSubagents(pi, hub);
 	const registerBash = shellTool(pi, shells, () => hub.owner);
 
 	pi.on("session_start", (_event, ctx) => {

@@ -370,3 +370,49 @@ test("a restart notice names each stopped command's log, or says it is gone", ()
 	const none = shellNotes.restart([{ who: "b3 (make test)" }, { who: "b4 (npm run build)" }]);
 	assert.ok(!none.includes("may be incomplete") && none.endsWith(`its log is gone\nRun any of them again ${rerun} that command already did.]`), none);
 });
+
+test("a command killed by a signal just before a shutdown is reported as stopped by it, not as failed", async () => {
+	const h = harness();
+	h.start("server");
+	// Pi kills the process group on SIGTERM, then shuts the session down.
+	const ended = h.shells.exit("b1", { exitCode: 137 });
+	await new Promise((done) => setTimeout(done, 50));
+	await h.shells.shutdown(1000);
+	await ended;
+	assert.equal(h.notes.length, 0);
+	const record = h.shells.get("b1");
+	assert.equal(record.status, "stopped");
+	assert.equal(record.restartNotice, true);
+	assert.equal(record.undelivered, undefined);
+});
+
+test("a failure that is not a kill is reported at once, as it was", async () => {
+	const h = harness();
+	h.start("build");
+	await h.shells.exit("b1", { exitCode: 2 });
+	assert.match(h.notes.at(-1)?.text ?? "", /failed with exit code 2/);
+	assert.equal(h.shells.get("b1").status, "failed");
+});
+
+test("a stop asked for while a killed command waits for a shutdown is reported as a stop", async () => {
+	const h = harness();
+	h.start("server");
+	const ended = h.shells.exit("b1", { exitCode: 137 });
+	await new Promise((done) => setTimeout(done, 50));
+	h.shells.stop("b1", "user");
+	h.shells.closing();
+	await ended;
+	assert.equal(h.shells.get("b1").status, "stopped");
+	assert.equal(h.shells.get("b1").restartNotice, false);
+});
+
+test("a command killed after the shutdown began, before the commands are stopped, gets the restart notice", async () => {
+	const h = harness();
+	h.start("server");
+	h.shells.closing();
+	await h.shells.exit("b1", { exitCode: 137 });
+	const record = h.shells.get("b1");
+	assert.equal(record.status, "stopped");
+	assert.equal(record.restartNotice, true);
+	assert.equal(record.undelivered, undefined);
+});

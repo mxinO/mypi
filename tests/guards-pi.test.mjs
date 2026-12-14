@@ -295,3 +295,37 @@ test("a read-only subagent has no edit or write tool and is told so, also when c
 	assert.ok(parentNames.includes("edit") && parentNames.includes("write"));
 	assert.ok(JSON.stringify(seen.parent[0].tools).includes("a guardrail, not a security sandbox"));
 });
+
+test("SIGTERM during a turn: a background command is reported as stopped by the restart, not as failed", async () => {
+	const seconds = 900 + (process.pid % 90);
+	const model = await fakeModel([
+		() => ({ tool: "bash", args: { command: `sleep ${seconds}`, run_in_background: true } }),
+		() => ({ tool: "bash", args: { command: "sleep 30" } }),
+		// After the restart.
+		() => ({ text: "noted" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	cleanups.push(model.close, () => agent.cleanup());
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	void pi.prompt("go", 60_000).catch(() => {});
+	const deadline = Date.now() + 30_000;
+	while (model.requests.length < 2) {
+		if (Date.now() > deadline) throw new Error("the foreground command never started");
+		await new Promise((done) => setTimeout(done, 100));
+	}
+	await new Promise((done) => setTimeout(done, 500));
+	const exited = new Promise((done) => pi.child.on("exit", done));
+	pi.child.kill("SIGTERM");
+	await exited;
+
+	const again = startMypi({ agent, extraArgs: ["-c"] });
+	cleanups.push(() => again.close());
+	await again.request({ type: "get_state" }, 60_000);
+	await again.prompt("what happened?", 60_000);
+	const seen = JSON.stringify(model.requests.at(-1).messages);
+	assert.match(seen, new RegExp(`Background command b1 \\(sleep ${seconds}\\) was stopped when this session restarted`), seen.slice(-2000));
+	assert.doesNotMatch(seen, /failed with exit code 137/);
+});

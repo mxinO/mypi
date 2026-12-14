@@ -372,6 +372,14 @@ const tailText = (file: string, tail: string) =>
 type StopBy = "parent" | "unconfirmed" | "user" | "shutdown";
 /** How long a command's end waits for its output file to close (a stalled disk must not hold it). */
 const CLOSE_MS = 5000;
+/**
+ * How long the end of a command killed with SIGKILL waits for a shutdown. On SIGTERM or SIGHUP Pi kills
+ * the commands' process groups first and emits session_shutdown only after its run has stopped, so such
+ * an end is reported as stopped by the restart, not as failed, if the shutdown follows within this time.
+ */
+const SHUTDOWN_WAIT_MS = 5000;
+/** The exit code of a command Pi killed: its process group gets SIGKILL. */
+const KILLED = 128 + 9;
 
 /** A `tty` command's input. `write` throws when the program does not take it (a full pipe). */
 export interface TtyInput {
@@ -399,9 +407,13 @@ export class Shells {
 	private readonly live = new Map<string, Live>();
 	private readonly backend: ShellBackend;
 	private closed = false;
+	// Resolves when shutdown starts.
+	private shuttingDown: Promise<void>;
+	private close!: () => void;
 
 	constructor(backend: ShellBackend) {
 		this.backend = backend;
+		this.shuttingDown = new Promise((resolve) => (this.close = resolve));
 	}
 
 	/**
@@ -480,6 +492,18 @@ export class Shells {
 	async exit(id: string, exit: Exit): Promise<void> {
 		const live = this.live.get(id);
 		if (!live?.output || live.record.status !== "running") return;
+		// Killed (SIGKILL) and nobody here asked for it: Pi's own kill on SIGTERM or SIGHUP, if a shutdown follows.
+		if ("exitCode" in exit && exit.exitCode === KILLED && !live.stop) {
+			if (!this.closed) {
+				let timer: NodeJS.Timeout | undefined;
+				await Promise.race([this.shuttingDown, new Promise((done) => (timer = setTimeout(done, SHUTDOWN_WAIT_MS)))]);
+				clearTimeout(timer);
+			}
+			if (this.closed) live.stop ??= "shutdown";
+			// A stop asked for during the wait is reported as one.
+			if (live.stop) exit = { aborted: true };
+			if (live.record.status !== "running") return;
+		}
 		const output = live.output;
 		live.output = undefined;
 		let timer: NodeJS.Timeout | undefined;
@@ -631,8 +655,14 @@ export class Shells {
 	}
 
 	/** Stops every running command (they would die with Pi anyway) and waits up to `timeoutMs`. */
-	async shutdown(timeoutMs = 5000): Promise<void> {
+	/** The session is shutting down: no new commands, and a command Pi killed is reported as stopped by it. */
+	closing() {
 		this.closed = true;
+		this.close();
+	}
+
+	async shutdown(timeoutMs = 5000): Promise<void> {
+		this.closing();
 		const settled = this.list()
 			.filter((record) => record.status === "running")
 			.map((record) => this.stop(record.id, "shutdown"));
