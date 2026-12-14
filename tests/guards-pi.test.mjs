@@ -254,3 +254,44 @@ test("a subagent waiting for its background command reads a message, and can be 
 	assert.ok(Date.now() - started < 15_000, `the stop took ${Date.now() - started} ms`);
 	await until(() => !sleeping(), `the stop killed the child's command: ${execSync(`ps -eo pid,ppid,pgid,etime,args | grep '${pattern}' || true`)}`);
 });
+
+test("a read-only subagent has no edit or write tool and is told so, also when continued", async () => {
+	const isChild = (request) => JSON.stringify(request.messages.find((message) => message.role === "user")?.content ?? "").includes("CHILD-READ");
+	const scripts = {
+		parent: [
+			() => ({ tool: "agent", args: { description: "reader", prompt: "CHILD-READ: look around.", read_only: true } }),
+			() => ({ text: "started" }),
+			() => ({ tool: "agent_send", args: { id: "a1", message: "And one more look." } }),
+		],
+		child: [() => ({ text: "looked" }), () => ({ text: "looked again" })],
+	};
+	const seen = { parent: [], child: [] };
+	const route = (request) => {
+		const who = isChild(request) ? "child" : "parent";
+		seen[who].push(request);
+		return scripts[who][seen[who].length - 1]?.() ?? { text: "ok" };
+	};
+	const { pi } = await session(Array.from({ length: 20 }, () => route));
+	await pi.prompt("go", 60_000);
+	const until = async (check, what) => {
+		const deadline = Date.now() + 20_000;
+		while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.ok(check(), what);
+	};
+	await until(() => seen.child.length >= 1, "the child ran");
+	// Its report arrives before the parent continues it.
+	await until(() => seen.parent.some((request) => JSON.stringify(request.messages).includes("Subagent a1 (reader) finished")), "the report arrived");
+	await pi.prompt("continue it", 60_000);
+	await until(() => seen.child.length >= 2, "the continued child ran");
+	for (const request of seen.child) {
+		const names = request.tools.map((tool) => tool.function?.name ?? tool.name);
+		assert.ok(!names.includes("edit") && !names.includes("write"), names.join(","));
+		assert.ok(names.includes("read") && names.includes("bash"), names.join(","));
+		const system = JSON.stringify(request.messages.find((message) => message.role === "system")?.content ?? "");
+		assert.ok(system.includes("You are read-only: you have no edit or write tool."), "told it is read-only");
+	}
+	// The parent keeps its own.
+	const parentNames = seen.parent[0].tools.map((tool) => tool.function?.name ?? tool.name);
+	assert.ok(parentNames.includes("edit") && parentNames.includes("write"));
+	assert.ok(JSON.stringify(seen.parent[0].tools).includes("a guardrail, not a security sandbox"));
+});

@@ -17,6 +17,8 @@ export interface ChildRecord {
 	owner: string;
 	tools: string[];
 	fork?: boolean;
+	/** Started read-only: no edit or write tool, and told not to change anything. */
+	readOnly?: boolean;
 	model?: string;
 	thinking?: string;
 	file?: string;

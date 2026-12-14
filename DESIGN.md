@@ -83,14 +83,15 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
 | Isolation | `isolation: "worktree"` | cloud | `isolation: "worktree"` |
 | Depth, concurrency | 1 | limits | 1; 8 running, the rest queued |
 | Named agent types | `.claude/agents` | roles | not included: Pi has no agent-definition format; a role is a prompt |
+| Read-only | Explore / Plan types (no Edit/Write; Bash kept) | roles | `read_only: true`: no `edit` or `write`, told not to change files, git state or anything off the machine (scratch and build/test by-products allowed); the shell is not restricted, so a guardrail, not a sandbox |
 
 - **The child** is an in-process session built the way Pi's CLI builds one
   (`createAgentSessionServices` + `createAgentSessionRuntime`): the user's settings and packages,
   the parent's CLI resource flags (`-e`, `--no-extensions`, `--no-mcp`, skills, system-prompt
   flags; read with Pi's own `parseArgs`), Pi's built-in MCP / codemode / tool_search extensions,
   the parent's project trust, model and thinking level, and the parent's active tools (so `--tools`
-  carries over) minus the four task tools (`agent`, `agent_send`, `task_stop`, `task_list`;
-  `excludeTools`, a hard registry filter: children cannot start children). It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
+  carries over) minus `agent` and `agent_send` (`excludeTools`, a hard registry filter: children
+  cannot start children), and minus `edit` and `write` when `read_only`. It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
   costs ~150 MB and ~0.5 s. The runtime is disposed after every run, which runs `session_shutdown`,
   so the child's MCP servers and timers stop. A child has mypi's whole `bash`, background
   commands included, and `task_list`, `task_send` and `task_stop` for its own. Its run ends at its

@@ -54,16 +54,21 @@ const NOTE_START =
 	"You are a subagent: another agent, not the user, gave you this task, and your final answer goes back to it; it may send you more messages while you work. Where your rules require that the user asked (for example, before deleting or discarding work), act only if the task or a later message says the user asked; otherwise skip that step and report it.";
 const NOTE_SHARED =
 	"Other agents may share this working tree: do not stash, check out, reset or commit, and never revert, discard or overwrite changes you did not make.";
+// Reviewed with the rest; Pi's own file tools that change files.
+const NOTE_READ_ONLY =
+	"You are read-only: you have no edit or write tool. Do not create, modify or delete the user's files by any other means (bash, scripts, tools that fix files in place), change git state (commit, checkout, stash, reset), install anything outside the project, or change anything outside this machine (push, post, deploy). Scratch files in a temporary directory outside the repository and the usual by-products of running builds or tests, including project-local dependency installs, are fine as long as tracked files stay unchanged. If a change is needed, describe it in your report instead.";
+/** The tools a read-only child does not get. */
+export const WRITE_TOOLS = ["edit", "write"];
 const NOTE_END =
 	"You cannot ask questions: decide minor points yourself and state them; if the way forward is destructive, irreversible or unclear, stop and report. Prefer foreground commands. Your final answer ends your run only when no background command you started is still running, and none outlives the run. Before finishing, stop with task_stop any background command that will not end by itself (such as a server) or that you no longer need; the others report when they end. End with a self-contained report: what you did, what you found, which files you changed, and anything left undone or uncertain.";
 const NOTE_FORK = "The conversation before your task is the other agent's, kept for context: do only your task.";
 
 /** The note appended to a child's system prompt guidelines. */
-export function childNote(record: Pick<ChildRecord, "fork" | "worktree">): string {
+export function childNote(record: Pick<ChildRecord, "fork" | "readOnly" | "worktree">): string {
 	const tree = record.worktree
 		? `You work in the git worktree ${record.worktree.path}, a separate checkout of ${record.worktree.repo}: use paths in it, not in ${record.worktree.repo}. Unless the task says to, do not commit, check out or reset, and never stash.`
 		: NOTE_SHARED;
-	return [NOTE_START, tree, NOTE_END, record.fork ? NOTE_FORK : ""].filter(Boolean).join(" ");
+	return [NOTE_START, record.readOnly ? NOTE_READ_ONLY : "", tree, NOTE_END, record.fork ? NOTE_FORK : ""].filter(Boolean).join(" ");
 }
 
 /**
@@ -81,6 +86,12 @@ export function agentParams(models: SubagentModel[]) {
 			Type.Boolean({
 				description:
 					"Start from this conversation as it stood before this message of yours, then do prompt, so the prompt must still state the task. Use it when the task depends on what was learned here; otherwise a fresh subagent costs less.",
+			}),
+		),
+		read_only: Type.Optional(
+			Type.Boolean({
+				description:
+					"For research, investigation or review: the subagent gets no edit or write tool and is told not to change files (beyond scratch files and build or test by-products), git state or anything outside this machine. Its shell is not restricted, so this is a guardrail, not a security sandbox.",
 			}),
 		),
 		isolation: Type.Optional(
@@ -405,7 +416,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 			description: DESCRIPTION,
 			parameters: agentParams(models),
 			async execute(toolCallId, input, _signal, _onUpdate, toolCtx) {
-				const params = input as { description: string; prompt: string; fork?: boolean; isolation?: "worktree"; model?: string; thinking?: string };
+				const params = input as { description: string; prompt: string; fork?: boolean; read_only?: boolean; isolation?: "worktree"; model?: string; thinking?: string };
 				hub.ctx = toolCtx;
 				if (params.fork && (params.model || params.thinking)) throw new Error("model and thinking cannot be set with fork: a fork uses your own.");
 				const id = agents.nextId();
@@ -437,8 +448,9 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					owner: hub.owner,
 					// MCP tools are left out: one `mcp__` name in an allowlist makes Pi drop every other MCP tool,
 					// so the child's MCP follows the settings and `--no-mcp` instead.
-					tools: pi.getActiveTools().filter((tool) => !TOOLS.includes(tool) && !tool.startsWith("mcp__")),
+					tools: pi.getActiveTools().filter((tool) => !TOOLS.includes(tool) && !tool.startsWith("mcp__") && !(params.read_only && WRITE_TOOLS.includes(tool))),
 					fork: params.fork || undefined,
+					readOnly: params.read_only || undefined,
 					model,
 					thinking: (params.thinking as string | undefined) ?? (params.model ? undefined : toolCtx.thinkingLevel),
 					worktree,
