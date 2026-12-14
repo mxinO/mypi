@@ -73,12 +73,13 @@ test("web_fetch with a prompt answers from the page, not the whole page", { skip
 	assert.match(textOf(call.result), /example|illustrat|documentation/i);
 });
 
-test("web_fetch without a prompt cuts a long page and saves the whole text", { skip: !live }, async () => {
+test("web_fetch without a prompt saves a long page and shows only its start", { skip: !live }, async () => {
 	const run = await pi.prompt("Use web_fetch once, without a prompt, on https://en.wikipedia.org/wiki/Node.js. Reply 'done'.", TURN_MS);
 	const [call] = toolCalls(run).filter((each) => each.name === "web_fetch");
 	assert.equal(call?.isError, false, textOf(call?.result));
-	const file = textOf(call.result).match(/The whole page is in (\S+\.md);/)?.[1];
-	assert.ok(file, "the cut result names its file");
+	const file = textOf(call.result).match(/was saved to (\S+\.md)\. Only its first 2000 characters are below\./)?.[1];
+	assert.ok(file, "the result names its file");
+	assert.ok(textOf(call.result).length < 3000, "only the start is in the result");
 	assert.ok(readFileSync(file, "utf8").length > 20_000, "the file has the whole page");
 	assert.match(readFileSync(file, "utf8"), /JavaScript/);
 });
@@ -264,7 +265,7 @@ test("a background command's end starts a turn, and its output file holds the ou
 	const [id, file] = startedId(call) ?? [];
 	assert.ok(id, textOf(call.result));
 	const { texts, reply } = await reports(pi, start);
-	assert.equal(texts[0], `[Background command ${id} (sleep 5; echo ${marker}) exited with code 0. Its output is in ${file}; read it if you need anything it printed.]`, "a success names only the file");
+	assert.equal(texts[0], `[Background command ${id} (sleep 5; echo ${marker}) exited with code 0. Its output (1 line, ${marker.length + 1} bytes) is in ${file}; read it if you need anything it printed.]`, "a success names only the file and its size");
 	assert.ok(file.startsWith(join(tmpdir(), `mypi-${userInfo().uid}`)), file);
 	assert.equal(readFileSync(file, "utf8"), `${marker}\n`);
 	assert.match(reply, new RegExp(marker), "the model read the file in the run the notification started");
@@ -280,7 +281,7 @@ test("a background command's failure reports its last lines", { skip: !live }, a
 	const [call] = backgroundCalls(first);
 	assert.ok(call, "bash was called with run_in_background");
 	const { texts, reply } = await reports(pi, start);
-	assert.match(texts[0], /failed with exit code 3\. Its output is in \S+; the last lines follow\./);
+	assert.match(texts[0], /failed with exit code 3\. Its output \([^)]*\) is in \S+; the last lines follow\./);
 	assert.match(texts[0], new RegExp(`\n\n${marker}$`), "the notification ends with the output");
 	assert.match(reply, new RegExp(marker));
 	assert.match(reply, /3/);
@@ -409,7 +410,7 @@ test("a foreground command that runs long moves to the background", { skip: !liv
 		assert.ok(!call.args.run_in_background, "in the foreground");
 		assert.match(textOf(call.result), /^\[Still running after 2 minutes, so it was moved to the background as b\d+;/);
 		const { texts, reply } = await reports(target, start);
-		assert.match(texts[0], /exited with code 0\. Its output is in \S+; read it if you need anything it printed\.\]$/);
+		assert.match(texts[0], /exited with code 0\. Its output \([^)]*\) is in \S+; read it if you need anything it printed\.\]$/);
 		assert.match(reply, /LOON/);
 	} finally {
 		await target.close();

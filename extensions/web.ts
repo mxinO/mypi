@@ -27,7 +27,7 @@ import {
 	SEARCH_HEADER,
 	htmlToMarkdown,
 	MAX_QUERIES,
-	PAGE_CHARS,
+	PREVIEW_CHARS,
 	pageKind,
 	pageResult,
 	pdfToMarkdown,
@@ -143,7 +143,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			let file: string | undefined;
 			let unsaved: string | undefined;
-			if (markdown.length > PAGE_CHARS) {
+			if (markdown.length > PREVIEW_CHARS) {
 				// A page already fetched is returned even when its file cannot be written.
 				try {
 					const dir = join(outputDir(ctx), "web");

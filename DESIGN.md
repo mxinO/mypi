@@ -316,7 +316,8 @@ and `/tasks`.
   file cannot be written, Pi's own result stands.
 - **Every end is reported once** (`extensions/shell-core.ts`, Pi-free and unit-tested): exit code,
   timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message
-  naming the output file. A success says only that (the model reads the file if it needs more); a
+  naming the output file and its size (lines, bytes). A success says only that (the model reads the
+  file if it needs more; over 1000 lines or 50 KB it is told to grep it or read part of it); a
   failure or timeout adds the last 10 lines, each cut to 160 characters so a long line cannot fill
   the context, marked as data from the command. A stop by `task_stop` is confirmed by its result
   only. Pi kills its commands when it exits, so a command still running at a restart is reported
@@ -426,7 +427,7 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
 | | Claude Code | mypi |
 |---|---|---|
 | Search | `WebSearch {query, allowed_domains, blocked_domains}` | `web_search {queries (1-4), allowed_domains, blocked_domains}`: one Responses call per query, three at a time; an answer (cut at 8000 characters) and every source, cited first, `utm_source` removed |
-| Fetch | `WebFetch {url, prompt}`: a small model answers the prompt from the page | `web_fetch {url, prompt?}`: with `prompt`, the answer model answers from the page (labelled as derived, not checked); without, the page as markdown, cut at 20000 characters with the whole text in a private temp file |
+| Fetch | `WebFetch {url, prompt}`: a small model answers the prompt from the page | `web_fetch {url, prompt?}`: with `prompt`, the answer model answers from the page (labelled as derived, not checked); without, a page of up to 2000 characters as markdown; a longer one goes to a private temp file and only its first 2000 characters and the file's path are returned, so a large page enters the context only as far as the model reads it |
 
 - **Configuration** is `mypi.web` in the user's global `settings.json` (never a project's, since a
   cloned repository must not choose where the key goes): `endpoint`, `model` (need not be registered
