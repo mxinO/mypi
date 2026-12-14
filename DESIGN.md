@@ -320,13 +320,14 @@ and `/tasks`.
   the system's temporary-file cleanup, like Claude Code's. It is cleaned of terminal escapes, a
   carriage return ending a line, capped at 20 MB; the file is closed before the notification, so it is complete.
 - **Restarts.** Commands are children of the Pi process: quitting, `/reload`, `/new` or `/resume`
-  kills them (Pi's process-group kill). Records are saved as `mypi-shell` entries; reopening the
+  kills them (Pi's process-group kill), and so does `/fork` (the fork does not adopt the old
+  session's records, so it is not told). Records are saved as `mypi-shell` entries; reopening the
   session reports the killed ones with the next message, once, and ids continue.
 - **Print and JSON mode** wait for running commands like for subagents. Commands still running when
   only they remain are named to the model once, so it can stop what will not end by itself (a
   server); then the run waits, printing one line to stderr, until they end or Ctrl-C.
-- **Subagents** have no background commands: a child's final answer ends it, so a command left
-  running would either hang it or die unreported.
+- **Subagents** have background commands too; a child's run waits at its end for its own, like
+  print mode (see the subagent section).
 - The model-facing text was reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini.
   The live tests check a notification starting a turn with the output file, the guard on a
   background command, `task_stop` killing the process, a notification surviving Esc and

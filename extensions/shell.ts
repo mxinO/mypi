@@ -2,7 +2,7 @@
 // the work (command prefix, session environment, truncation, rendering); this file only swaps in shell
 // operations that can run a command in the background, or move a foreground command there once it has
 // run for MOVE_MINUTES. Background commands live in shell-core.ts; their notifications go through
-// tasks.ts like subagents'. Subagents keep Pi's plain bash (see tasks.ts).
+// tasks.ts like subagents'. Subagents get the same bash (tasks.ts).
 //
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
