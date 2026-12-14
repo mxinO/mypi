@@ -33,6 +33,8 @@ test("a subfolder's AGENTS.md reaches the model with the first file read there, 
 	const agent = makeAgentDir();
 	model.install(agent);
 	cleanups.push(model.close, () => agent.cleanup());
+	const userFile = join(agent.agentDir, "AGENTS.md");
+	writeFileSync(userFile, "USER-RULE\n");
 
 	const first = startMypi({ agent, cwd });
 	cleanups.push(() => first.close());
@@ -45,6 +47,9 @@ test("a subfolder's AGENTS.md reaches the model with the first file read there, 
 	assert.ok(withPkg.startsWith("pkg/a.txt body\n"), withPkg);
 	assert.ok(withPkg.includes(`<project_instructions path="${join(cwd, "pkg", "AGENTS.md")}">\nPKG-RULE\n`), withPkg);
 	assert.ok(!withPkg.includes("SUB-RULE"));
+	// The user's own file is named exactly as the system prompt names it.
+	assert.ok(system(model.requests[0]).includes(`<project_instructions path="${userFile}">\nUSER-RULE`));
+	assert.ok(withPkg.includes(`the user's own instructions file (${userFile}) and`), withPkg);
 	assert.equal(lastToolResult(model.requests[2]), "pkg/b.txt body\n", "added once");
 	await first.close();
 

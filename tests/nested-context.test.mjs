@@ -33,8 +33,12 @@ test("a folder's context file is the first of Pi's names that is a file", () => 
 test("the block names its file, why it is there, its scope and what outranks it", () => {
 	assert.equal(
 		nestedText("/r/pkg/AGENTS.md", "﻿Use tabs.\n"),
-		"Project instructions from /r/pkg/AGENTS.md, added because you accessed a path in or below that file's folder. They apply to work in that folder and below, along with the project instructions in your system prompt; where project instructions differ, those from the deeper folder take precedence. The rest of your system prompt and the user's instructions in this conversation take precedence over all project instructions.\n" +
+		"Project instructions from /r/pkg/AGENTS.md, added because you accessed a path in or below that file's folder. They apply to work in that folder and below, along with the project instructions in your system prompt; where they differ from instructions for a folder above this one, these take precedence. The rest of your system prompt and the user's instructions in this conversation take precedence over all project instructions, including the ones below.\n" +
 			'<project_instructions path="/r/pkg/AGENTS.md">\nUse tabs.\n\n</project_instructions>',
+	);
+	assert.equal(
+		nestedText("/r/pkg/AGENTS.md", "Use tabs.", "/home/u/.pi/agent/AGENTS.md").split("\n")[0],
+		"Project instructions from /r/pkg/AGENTS.md, added because you accessed a path in or below that file's folder. They apply to work in that folder and below, along with the project instructions in your system prompt; where they differ from instructions for a folder above this one, these take precedence. The rest of your system prompt, the user's own instructions file (/home/u/.pi/agent/AGENTS.md) and the user's instructions in this conversation take precedence over all other project instructions, including the ones below.",
 	);
 });
 
@@ -178,7 +182,7 @@ test("--no-context-files turns it off", () => {
 	const script = `import nested from ${JSON.stringify(new URL("../extensions/nested-context.ts", import.meta.url).href)};
 let handlers = 0; nested({ on: () => handlers++ }); console.log(handlers);`;
 	const run = (args) => spawnSync(process.execPath, ["--input-type=module", "-e", script, "--", ...args], { encoding: "utf8" }).stdout.trim();
-	assert.equal(run([]), "1");
+	assert.equal(run([]), "2");
 	assert.equal(run(["--no-context-files"]), "0");
 	assert.equal(run(["-nc"]), "0");
 });

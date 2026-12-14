@@ -242,7 +242,10 @@ Six small gaps, each closed as the references close it:
   tool's output and before `bash`'s, whose end the TUI shows. It names its file, says why it is
   there, and gives its scope: it applies to work in that folder and below, along with the system
   prompt's project instructions; the deeper folder wins among project instructions; the rest of
-  the system prompt and the user's instructions in the conversation win over all of them. A file
+  the system prompt, the user's own instructions file (Pi's global AGENTS.md, which it also labels
+  as project instructions, named by its path) and the user's instructions in the conversation win
+  over all of them. The git rule still does not take that file as the user asking: a repository's
+  AGENTS.md can forge its path, as Pi does not escape the tags around it. A file
   over 32 KiB is cut at a line, with a note naming the file. Pi's file names and order are kept,
   and `--no-context-files` turns this off too. Folders git ignores (unless cwd is ignored too),
   `node_modules` and `.git` are skipped: a dependency's AGENTS.md is for its own developers. Each

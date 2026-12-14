@@ -13,7 +13,7 @@
 // left alone: the script, not the model, gets their results. Pi's --no-context-files turns this off.
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { resolveToolPath } from "./file-guard.ts";
 
@@ -132,7 +132,7 @@ export function contextFileIn(folder: string): string | undefined {
 const LEAD = "Project instructions from ";
 
 /** The block added to a tool result: the file, why it is there, its scope, and what outranks it. */
-export function nestedText(path: string, content: string): string {
+export function nestedText(path: string, content: string, userFile?: string): string {
 	let body = content.replace(/^\uFEFF/, "");
 	let note = "";
 	const size = Buffer.byteLength(body);
@@ -143,7 +143,11 @@ export function nestedText(path: string, content: string): string {
 		note = `\n(Truncated: the first ${Buffer.byteLength(body)} of ${size} bytes are shown. Read ${path} if you need the rest.)`;
 	}
 	return (
-		`${LEAD}${path}, added because you accessed a path in or below that file's folder. They apply to work in that folder and below, along with the project instructions in your system prompt; where project instructions differ, those from the deeper folder take precedence. The rest of your system prompt and the user's instructions in this conversation take precedence over all project instructions.\n` +
+		`${LEAD}${path}, added because you accessed a path in or below that file's folder. They apply to work in that folder and below, along with the project instructions in your system prompt; where they differ from instructions for a folder above this one, these take precedence. ${
+			userFile
+				? `The rest of your system prompt, the user's own instructions file (${userFile}) and the user's instructions in this conversation take precedence over all other project instructions, including the ones below.`
+				: "The rest of your system prompt and the user's instructions in this conversation take precedence over all project instructions, including the ones below."
+		}\n` +
 		`<project_instructions path="${path}">\n${body}\n</project_instructions>${note}`
 	);
 }
@@ -197,6 +201,16 @@ export default function (pi: ExtensionAPI) {
 		return skip;
 	};
 
+	// The user's own instructions file, which Pi puts in the system prompt among the project ones. Pi
+	// loads it first, from its agent dir; every other file is in cwd or a folder above it.
+	let userFile: string | undefined;
+	pi.on("before_agent_start", (event, ctx) => {
+		const first = event.systemPromptOptions.contextFiles?.[0]?.path;
+		const down = first === undefined ? ".." : relative(resolve(dirname(first)), resolve(ctx.cwd));
+		const above = down !== ".." && !down.startsWith(`..${sep}`) && !isAbsolute(down);
+		userFile = first !== undefined && !above ? first : undefined;
+	});
+
 	pi.on("tool_result", (event, ctx) => {
 		if (event.parentToolCallId !== undefined) return;
 		// A failed file tool touched nothing; a failed command (a test that fails) still worked there.
@@ -246,7 +260,7 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				continue;
 			}
-			const block = nestedText(file, content);
+			const block = nestedText(file, content, userFile);
 			// Not marked as in context, so a later access to its folder adds it.
 			if (blocks.length && bytes + Buffer.byteLength(block) > RESULT_BYTES) continue;
 			bytes += Buffer.byteLength(block);
