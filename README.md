@@ -5,20 +5,32 @@
 give their models: web search, subagents, background and interactive commands, goals, scheduled
 prompts and a todo list. mypi adds them, as one Pi package.
 
-## Why another one
+## Why
 
-Pi's popular plugins fill these gaps, but they were hard to rely on with today's models:
+mypi began as a way to replace a set of popular Pi plugins (web, subagents, background commands,
+todo) that were hard to rely on with today's models:
 
 - **They cost context.** With them, a session's first request was ~7.1k tokens. With mypi it is
   ~4.3k (Pi alone: ~1.3k).
-- **They work differently from what models are trained on.** Pi's todo plugins edit items by id.
+- **They worked differently from what models are trained on.** Todo items were edited by id, while
   Codex, Claude Code and DeepSeek Harness send the whole list every time, which models know and
   which cannot drift.
-- **They had real bugs.** pi-subagents ran its children with no extensions, so a child skipped
-  the safety guard; in a live check, one deleted a directory with `rm -rf`. pi-background-tasks
-  sent its "command finished" notice once, and it was lost on Esc or at the end of a run.
-- **They are large.** pi-web-access is a 30k-line bundle with ~40 search providers, a browser and
-  cookie fetching, to search and fetch a page.
+- **Some failed in use.** A subagent could run without the safety guard, and a background
+  command's "finished" notice could be lost after Esc or at the end of a run.
+
+Checking each feature against what Claude Code and Codex do turned up gaps that no plugin covered:
+
+- a file edited without being read first, or changed since it was read;
+- a subfolder's AGENTS.md or CLAUDE.md never seen, since Pi loads only those from the working
+  folder up;
+- the goal, running commands and schedules forgotten after a compaction;
+- commands that wait for input (a login, a prompt, a REPL), with no way to answer them;
+- a forced `rm` or an irreversible git command with nothing to stop it;
+- a prompt cache lost when the system prompt or tool list changes mid-session;
+- a model that does not know today's date, or that the user pressed Esc;
+- commands that cannot use the login shell's functions, such as `conda` and `module`.
+
+mypi fills all of them, as one Pi package.
 
 ## What makes mypi different
 
@@ -66,8 +78,6 @@ mypi installs with Pi's own package manager, pinned to a release tag:
 ```sh
 pi install git:github.com/mxinO/mypi@v0.3.2
 ```
-
-While the repository is private, use the SSH form, `git:git@github.com:mxinO/mypi@v0.3.2`.
 
 Needs Node >= 22.19 and Pi 1.10.0 (the version the tests run on). Pi clones the repository to
 `~/.pi/agent/git/github.com/mxinO/mypi`, installs its dependencies and adds the source to
