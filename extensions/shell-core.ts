@@ -5,6 +5,8 @@
 // tail kept in memory for a failure's notification (a success reports only its file). Every command ends in `exit`, which sets its final status
 // once and sends at most one notification.
 import { closeSync, createWriteStream, fstatSync, openSync, readSync, type WriteStream } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { name } from "./agent-helpers.ts";
 import type { Note } from "./agent-core.ts";
@@ -687,5 +689,32 @@ export class Shells {
 		try {
 			this.backend.changed();
 		} catch {}
+	}
+}
+
+/** A session's output folder untouched this long is removed when Pi starts. */
+export const OUTPUT_DAYS = 7;
+
+/**
+ * Removes the session folders in `base`, other than `keep`, in which nothing changed for OUTPUT_DAYS:
+ * a temporary directory in memory (tmpfs) is cleared only at a reboot. Best effort.
+ */
+export async function pruneOutputs(base: string, keep: string, now = Date.now()): Promise<void> {
+	const newest = async (path: string): Promise<number> => {
+		const info = await lstat(path);
+		if (!info.isDirectory()) return info.mtimeMs;
+		let latest = info.mtimeMs;
+		for (const name of await readdir(path)) latest = Math.max(latest, await newest(join(path, name)));
+		return latest;
+	};
+	for (const name of await readdir(base).catch(() => [] as string[])) {
+		if (name === keep) continue;
+		const path = join(base, name);
+		try {
+			if (!(await lstat(path)).isDirectory()) continue;
+			if (now - (await newest(path)) > OUTPUT_DAYS * 86_400_000) await rm(path, { recursive: true, force: true });
+		} catch {
+			// Changed or removed meanwhile: left for the next start.
+		}
 	}
 }

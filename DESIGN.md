@@ -324,7 +324,9 @@ and `/tasks`.
   may be open in another Pi.
 - **Output** is written as it arrives to `$TMPDIR/mypi-<uid>/<session id>/b<N>.log` (the parent
   must be a private directory of this user, or nothing starts): it serves this run, so it is left to
-  the system's temporary-file cleanup, like Claude Code's. It is cleaned of terminal escapes, a
+  the system's temporary-file cleanup, like Claude Code's; as a temporary directory in memory is
+  cleared only at a reboot, the first session a Pi starts also removes other sessions' folders in
+  which nothing changed for 7 days. It is cleaned of terminal escapes, a
   carriage return ending a line, capped at 20 MB; the file is closed before the notification, so it is complete.
 - **Restarts.** Commands are children of the Pi process: quitting, `/reload`, `/new` or `/resume`
   kills them (Pi's process-group kill), and so does `/fork` (the fork does not adopt the old

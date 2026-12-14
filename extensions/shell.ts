@@ -14,7 +14,7 @@ import type { BashOperations, ExtensionAPI, ExtensionContext, TruncationResult }
 import { createBashToolDefinition, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliPath } from "./agent-helpers.ts";
-import { BASH_NOTE, CAP_BYTES, CAP_LINES, Capture, type Exit, MOVE_MINUTES, type Output, type Shells, tailOf } from "./shell-core.ts";
+import { BASH_NOTE, CAP_BYTES, CAP_LINES, Capture, type Exit, MOVE_MINUTES, type Output, pruneOutputs, type Shells, tailOf } from "./shell-core.ts";
 import { snapshotFunctions, withFunctions } from "./shell-snapshot.ts";
 import { prepareTty, type TtyRun, ttyUnavailable } from "./tty.ts";
 
@@ -45,9 +45,11 @@ class Moved extends Error {
 	}
 }
 
+let pruned = false;
+
 /**
  * Where a session's command output goes: a private directory under the system temporary directory.
- * The output is for this run, so it is left to the system's temporary-file cleanup. The shared
+ * The output is for this run; a folder untouched for OUTPUT_DAYS is removed at a later start. The shared
  * parent must be our own directory (not a symlink) and is kept readable by us alone, or output could leak.
  */
 export function outputDir(ctx: ExtensionContext): string {
@@ -61,6 +63,10 @@ export function outputDir(ctx: ExtensionContext): string {
 	if (info.mode & 0o077) chmodSync(base, 0o700);
 	const dir = join(base, ctx.sessionManager.getSessionId());
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	if (!pruned) {
+		pruned = true;
+		void pruneOutputs(base, basename(dir));
+	}
 	return dir;
 }
 

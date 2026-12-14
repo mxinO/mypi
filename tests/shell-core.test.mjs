@@ -416,3 +416,32 @@ test("a command killed after the shutdown began, before the commands are stopped
 	assert.equal(record.restartNotice, true);
 	assert.equal(record.undelivered, undefined);
 });
+
+test("pruneOutputs removes session folders untouched for a week, not the current one or a recent one", async () => {
+	const { mkdtempSync, mkdirSync, writeFileSync, utimesSync, existsSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const { pruneOutputs, OUTPUT_DAYS } = await import("../extensions/shell-core.ts");
+	const base = mkdtempSync(join(tmpdir(), "mypi-prune-"));
+	try {
+		const old = (Date.now() - (OUTPUT_DAYS + 1) * 86_400_000) / 1000;
+		const make = (name, fresh) => {
+			mkdirSync(join(base, name, "web"), { recursive: true });
+			for (const file of ["b1.log", "web/page.md"]) writeFileSync(join(base, name, file), "x");
+			for (const path of [join(base, name, "b1.log"), join(base, name, "web", "page.md"), join(base, name, "web"), join(base, name)]) utimesSync(path, old, old);
+			if (fresh) writeFileSync(join(base, name, "web", "page.md"), "new");
+		};
+		make("stale", false);
+		make("current", false);
+		make("busy", true);
+		writeFileSync(join(base, "loose-file"), "x");
+		utimesSync(join(base, "loose-file"), old, old);
+		await pruneOutputs(base, "current");
+		assert.equal(existsSync(join(base, "stale")), false);
+		assert.equal(existsSync(join(base, "current")), true, "the current session is kept");
+		assert.equal(existsSync(join(base, "busy")), true, "a file changed inside it keeps a folder");
+		assert.equal(existsSync(join(base, "loose-file")), true, "only folders are removed");
+	} finally {
+		rmSync(base, { recursive: true, force: true });
+	}
+});
