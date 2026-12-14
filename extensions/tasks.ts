@@ -163,14 +163,16 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Confirmed delivery: a notification is pending until its message is in the transcript.
+	const confirmed = (details: { key?: string; ids?: string[] } | undefined) => {
+		pending.delete(details?.key ?? "");
+		if (details?.ids) {
+			agents.restartReported(details.ids);
+			shells.restartReported(details.ids);
+		}
+	};
 	pi.on("message_end", (event) => {
 		const message = event.message as any;
-		if (message.role !== "custom" || message.customType !== KIND) return;
-		pending.delete(message.details?.key);
-		if (message.details?.ids) {
-			agents.restartReported(message.details.ids);
-			shells.restartReported(message.details.ids);
-		}
+		if (message.role === "custom" && message.customType === KIND) confirmed(message.details);
 	});
 	// A re-sent notification can meet its original (left in the queue) in one context.
 	pi.on("context", (event) => {
@@ -187,7 +189,8 @@ export default function (pi: ExtensionAPI) {
 			entry.tries++;
 			const triggerTurn = index === entries.length - 1 && !event.aborted && entry.tries <= MAX_WAKES;
 			send(entry.note, triggerTurn, entry.details);
-			if (!triggerTurn && appended(ctx.sessionManager, KIND)?.details?.key === entry.note.key) pending.delete(entry.note.key);
+			const added = triggerTurn ? undefined : appended(ctx.sessionManager, KIND);
+			if (added?.details?.key === entry.note.key) confirmed(added.details);
 		});
 	});
 	// The note after a compaction. It reads goals when a compaction happens, after registration finishes.
