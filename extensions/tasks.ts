@@ -8,8 +8,8 @@
 // run waits for running tasks and takes their messages instead.
 //
 // Subagents load this extension too (they are sessions in the same harness), marked by CHILD_FLAG:
-// there its `bash` runs foreground commands only (same output file and cut as the parent's). A child's
-// final answer ends it, so a background command in a child could only hang it or die unreported.
+// its run ends at its final answer, so like a print run it waits there for its own background commands
+// and takes their ends as messages; those still running when it ends are stopped.
 //
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
@@ -17,7 +17,7 @@ import { existsSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { ChildRecord, Note } from "./agent-core.ts";
-import { dedupe, KIND, name, notes } from "./agent-helpers.ts";
+import { childWaits, dedupe, KIND, name, notes } from "./agent-helpers.ts";
 import { CHILD_FLAG, type Hub, registerSubagents, result } from "./agent.ts";
 import { type ShellRecord, Shells, shellNotes } from "./shell-core.ts";
 import { shellTool } from "./shell.ts";
@@ -109,9 +109,10 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		hub.ctx = ctx;
 		hub.owner = ctx.sessionManager.getSessionId();
-		oneShot = ctx.mode === "print" || ctx.mode === "json";
 		const child = pi.getFlag(CHILD_FLAG) === true;
-		registerBash(ctx, child);
+		// A child's run ends at its final answer, like a print run: it waits for its own commands.
+		oneShot = child || ctx.mode === "print" || ctx.mode === "json";
+		registerBash(ctx);
 		// Pi's print mode has no SIGINT handler, and commands run in their own process groups, so Ctrl-C
 		// would end Pi and leave them running: kill them first, then let the default handler end Pi.
 		if (oneShot && !child && !onInterrupt) {
@@ -155,6 +156,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
+		childWaits.delete(hub.owner);
 		if (onInterrupt) process.off("SIGINT", onInterrupt);
 		onInterrupt = undefined;
 		await shells.shutdown();
@@ -207,8 +209,16 @@ export default function (pi: ExtensionAPI) {
 	// so it can stop what it no longer needs. Pi gives this wait no abort signal: a signal stops the tasks.
 	const named = new Set<string>();
 	const entry = (note: Note) => ({ type: "custom_message" as const, customType: KIND, content: note.text, display: true, details: { key: note.key } });
-	pi.on("agent_before_settle", async (event) => {
+	pi.on("agent_before_settle", async (event, ctx) => {
 		if (!oneShot) return;
+		// A child run its parent stopped or interrupted settles at once.
+		const parentWait = childWaits.get(hub.owner);
+		const aborted = () => parentWait?.aborted === true;
+		// Its answer came with its commands still running, so the stop leaves it unfinished.
+		const cut = () => {
+			if (parentWait && shells.activeCount()) parentWait.cut = true;
+		};
+		if (aborted()) return cut();
 		const running = () => shells.list().filter((record) => record.status === "running");
 		if (!printQueue.length && !agents.activeCount() && running().some((record) => !named.has(record.id))) {
 			const commands = running();
@@ -221,7 +231,8 @@ export default function (pi: ExtensionAPI) {
 		}
 		const active = () => agents.activeCount() + shells.activeCount();
 		if (!printQueue.length && !active()) return;
-		if (!printQueue.length && !agents.activeCount()) {
+		// A child shares the parent's terminal: the parent sees it running instead.
+		if (!printQueue.length && !agents.activeCount() && pi.getFlag(CHILD_FLAG) !== true) {
 			process.stderr.write(`mypi: waiting for ${running().map((record) => name(record.id, record.label)).join(", ")}; Ctrl-C stops them.\n`);
 			// A tty command may be waiting for a person: show what it last printed.
 			for (const record of running().filter((each) => each.tty)) {
@@ -239,12 +250,17 @@ export default function (pi: ExtensionAPI) {
 			wake();
 		};
 		for (const each of signals) process.on(each, onSignal);
+		// A child's wait ends when its parent stops or interrupts it (its own messages wait for its next
+		// run), or steers a message in (Pi continues with it).
+		if (parentWait) parentWait.wake = () => wake();
 		try {
-			while (!printQueue.length && active()) await new Promise<void>((done) => (wake = done));
+			while (!aborted() && !ctx.hasPendingMessages() && !printQueue.length && active()) await new Promise<void>((done) => (wake = done));
 		} finally {
 			for (const each of signals) process.off(each, onSignal);
+			if (parentWait) parentWait.wake = () => {};
 			wake = () => {};
 		}
+		if (aborted()) return cut();
 		if (!printQueue.length) return;
 		return { entries: [...event.entries, ...printQueue.splice(0).map(entry)], continue: true };
 	});

@@ -56,6 +56,21 @@ export function cliPath(value: string, cwd = process.cwd(), home = homedir()): s
 export const KIND = "mypi-agent";
 
 /**
+ * A child run's wait for its own background commands (tasks.ts), by the child's session id. Pi gives
+ * that wait no abort signal, so the parent's stop or interrupt marks the run aborted and ends the wait
+ * here, and a message steered in wakes it. The mark is reset when the parent prompts the child, so an
+ * abort Pi missed (it came before Pi's run began) still keeps that run from waiting. On globalThis: the
+ * parent's and a child's extension modules may be loaded as separate instances.
+ */
+export const childWaits: Map<string, ChildWait> = ((globalThis as any)[Symbol.for("mypi.childWaits")] ??= new Map());
+export interface ChildWait {
+	aborted: boolean;
+	/** An abort ended or skipped the wait while commands ran: the answer before it is not final. */
+	cut: boolean;
+	wake(): void;
+}
+
+/**
  * The conversation a forked child starts from: the parent's context up to, not including, the
  * assistant message that holds the `agent` call, without subagent notifications (they are about the
  * parent's children), and with summaries turned into plain context messages a session can store.

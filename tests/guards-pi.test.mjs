@@ -150,7 +150,7 @@ test("a command moved to the background keeps writing the one file it started", 
 	assert.equal(readFileSync(shortFile, "utf8"), "before\nafter\n");
 });
 
-test("a subagent has mypi's guards and output file, and foreground commands only", async () => {
+test("a subagent has mypi's guards and output file, and waits for its background commands", async () => {
 	const work = join(tmpdir(), `mypi-child-pi-${process.pid}`);
 	mkdirSync(work, { recursive: true });
 	cleanups.push(() => import("node:fs").then((fs) => fs.rmSync(work, { recursive: true, force: true })));
@@ -163,7 +163,9 @@ test("a subagent has mypi's guards and output file, and foreground commands only
 		child: [
 			() => ({ tool: "bash", args: { command: "seq 1 5000" } }),
 			() => ({ tool: "edit", args: { path: file, edits: [{ oldText: "alpha", newText: "beta" }] } }),
-			() => ({ tool: "bash", args: { command: "echo in-foreground", run_in_background: true } }),
+			() => ({ tool: "bash", args: { command: "sleep 1; echo bg-done", run_in_background: true } }),
+			() => ({ text: "answering early" }),
+			() => ({ text: "still answering early" }),
 			() => ({ text: "child done" }),
 		],
 	};
@@ -176,22 +178,79 @@ test("a subagent has mypi's guards and output file, and foreground commands only
 	const { pi } = await session(Array.from({ length: 20 }, () => route));
 	await pi.prompt("go", 60_000);
 	const deadline = Date.now() + 30_000;
-	while (seen.child.length < 4 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
-	assert.equal(seen.child.length, 4, "the child ran its script");
+	while (seen.child.length < 6 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(seen.child.length, 6, "the child ran its script");
 
 	const [first] = seen.child;
 	const names = first.tools.map((tool) => tool.function?.name ?? tool.name);
-	for (const absent of ["agent", "agent_send", "task_stop", "task_list", "task_send", "goal_update"]) assert.ok(!names.includes(absent), `${absent} in ${names}`);
-	const bash = first.tools.find((tool) => (tool.function?.name ?? tool.name) === "bash");
-	const description = bash.function?.description ?? bash.description;
-	assert.ok(description.includes("keeps up to 1000 lines or 8KB from each end") && !description.includes("run_in_background"), description);
-	assert.ok(!JSON.stringify(bash.function?.parameters ?? bash.parameters).includes("run_in_background"));
-
+	for (const absent of ["agent", "agent_send", "goal_update"]) assert.ok(!names.includes(absent), `${absent} in ${names}`);
+	for (const present of ["task_stop", "task_list", "task_send"]) assert.ok(names.includes(present), `${present} not in ${names}`);
 	const long = lastToolResult(seen.child[1]);
 	const saved = /\n5000\n\n\[Lines 1001-4000 of 5000 omitted above\. Full output: (\S+\/bash-[0-9a-f]{16}\.log)\]$/.exec(long)?.[1];
 	assert.ok(saved, long.slice(-200));
 	assert.equal(readFileSync(saved, "utf8").split("\n").length, 5001);
 	assert.equal(lastToolResult(seen.child[2]), guardTexts.notRead(file, "edit"));
 	assert.equal(readFileSync(file, "utf8"), "alpha\n");
-	assert.equal(lastToolResult(seen.child[3]), "in-foreground\n");
+	assert.match(lastToolResult(seen.child[3]), /^Started background command b1;/);
+	// Its first answer with b1 running is met with the note; its second waits for b1's end.
+	const text = (request) => JSON.stringify(request.messages.slice(-1));
+	assert.ok(text(seen.child[4]).includes("still running, and this one-shot run waits"), text(seen.child[4]));
+	assert.ok(text(seen.child[5]).includes("Background command b1 (sleep 1; echo bg-done) exited with code 0"), text(seen.child[5]));
+});
+
+test("a subagent waiting for its background command reads a message, and can be interrupted and stopped", async () => {
+	// A duration no other run uses, so the process check sees only this test's command.
+	const nap = `sleep 7${process.pid}`;
+	const isChild = (request) => JSON.stringify(request.messages.find((message) => message.role === "user")?.content ?? "").includes("CHILD-WAIT");
+	const scripts = {
+		parent: [
+			() => ({ tool: "agent", args: { description: "waiter", prompt: "CHILD-WAIT: start it and wait." } }),
+			() => ({ text: "started" }),
+			() => ({ tool: "agent_send", args: { id: "a1", message: "STEER-NOW" } }),
+			() => ({ text: "steered" }),
+			() => ({ tool: "agent_send", args: { id: "a1", message: "PING-NOW", interrupt: true } }),
+			() => ({ text: "sent" }),
+			() => ({ tool: "task_stop", args: { id: "a1" } }),
+			() => ({ text: "stopped" }),
+		],
+		child: [() => ({ tool: "bash", args: { command: nap, run_in_background: true } }), () => ({ text: "waiting" }), () => ({ text: "waiting again" })],
+	};
+	const seen = { parent: [], child: [] };
+	const route = (request) => {
+		const who = isChild(request) ? "child" : "parent";
+		seen[who].push(request);
+		return scripts[who][seen[who].length - 1]?.() ?? { text: "ok" };
+	};
+	const { pi } = await session(Array.from({ length: 30 }, () => route));
+	const { execSync } = await import("node:child_process");
+	// The bracket keeps pgrep from matching its own shell.
+	const pattern = `slee[p] 7${process.pid}$`;
+	const sleeping = () => execSync(`pgrep -f '${pattern}' || true`).toString().trim() !== "";
+	// A failed run must not leave its long sleep behind.
+	cleanups.push(() => void execSync(`pkill -f '${pattern}' || true`));
+	const until = async (check, what) => {
+		const deadline = Date.now() + 20_000;
+		while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.ok(check(), what);
+	};
+	await pi.prompt("go", 60_000);
+	// The child answers twice (the second after the note) and then waits for its command.
+	await until(() => seen.child.length >= 3 && sleeping(), "the child is waiting with its command running");
+	await new Promise((resolve) => setTimeout(resolve, 500));
+
+	// A plain message reaches it while it waits, and the command keeps running.
+	await pi.prompt("steer it", 60_000);
+	await until(() => seen.child.some((request) => JSON.stringify(request.messages).includes("STEER-NOW")), "the message reached the waiting child");
+	assert.ok(sleeping(), "a message keeps the command");
+
+	await pi.prompt("interrupt it", 60_000);
+	await until(() => seen.child.some((request) => JSON.stringify(request.messages).includes("PING-NOW")), "the interrupt reached the child");
+	assert.ok(sleeping(), "an interrupt keeps the command");
+
+	const started = Date.now();
+	const events = await pi.prompt("stop it", 60_000);
+	const stop = toolCalls(events).find((call) => call.name === "task_stop");
+	assert.ok(stop && !stop.isError && /^a1 stopped\./.test(stop.result.content[0].text), JSON.stringify(stop));
+	assert.ok(Date.now() - started < 15_000, `the stop took ${Date.now() - started} ms`);
+	await until(() => !sleeping(), `the stop killed the child's command: ${execSync(`ps -eo pid,ppid,pgid,etime,args | grep '${pattern}' || true`)}`);
 });

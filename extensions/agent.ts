@@ -30,10 +30,11 @@ import {
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Session } from "./agent-core.ts";
-import { cliPath, forkSeed, KIND, name, notes, type SubagentModel, subagentModels } from "./agent-helpers.ts";
+import { childWaits, cliPath, forkSeed, KIND, name, notes, type SubagentModel, subagentModels } from "./agent-helpers.ts";
 
-// The task tools a child does not get: it cannot start subagents, and has no background commands.
-export const TOOLS = ["agent", "agent_send", "task_stop", "task_list", "task_send"];
+// The tools a child does not get: it cannot start subagents. Its own background commands it can list,
+// type into and stop.
+export const TOOLS = ["agent", "agent_send"];
 /** Set in a child's flags, so its own mypi extension knows it is a child. */
 export const CHILD_FLAG = "mypi-subagent";
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
@@ -54,7 +55,7 @@ const NOTE_START =
 const NOTE_SHARED =
 	"Other agents may share this working tree: do not stash, check out, reset or commit, and never revert, discard or overwrite changes you did not make.";
 const NOTE_END =
-	"You cannot ask questions: decide minor points yourself and state them; if the way forward is destructive, irreversible or unclear, stop and report. Your final answer ends your run: run commands in the foreground and wait for what you need before you answer. End with a self-contained report: what you did, what you found, which files you changed, and anything left undone or uncertain.";
+	"You cannot ask questions: decide minor points yourself and state them; if the way forward is destructive, irreversible or unclear, stop and report. Prefer foreground commands. Your final answer ends your run only when no background command you started is still running, and none outlives the run. Before finishing, stop with task_stop any background command that will not end by itself (such as a server) or that you no longer need; the others report when they end. End with a self-contained report: what you did, what you found, which files you changed, and anything left undone or uncertain.";
 const NOTE_FORK = "The conversation before your task is the other agent's, kept for context: do only your task.";
 
 /** The note appended to a child's system prompt guidelines. */
@@ -309,13 +310,27 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 		return {
 			fresh,
 			// A leading "/" in a task is text, not a command.
-			prompt: (line) => session.prompt(line, { expandPromptTemplates: false }),
+			prompt: (line) => {
+				childWaits.set(sessionManager.getSessionId(), { aborted: false, cut: false, wake: () => {} });
+				return session.prompt(line, { expandPromptTemplates: false });
+			},
 			steer: async (line) => {
 				// Pi's steer expands commands; such a message waits for the next prompt instead.
 				if (line.startsWith("/")) throw new Error("command-like message");
 				await session.steer(line);
+				// A child waiting for its commands reads it now.
+				childWaits.get(sessionManager.getSessionId())?.wake();
 			},
-			abort: () => session.abort(),
+			abort: () => {
+				// Pi's abort is requested first, so the run ends once the wait does.
+				const aborted = session.abort();
+				const wait = childWaits.get(sessionManager.getSessionId());
+				if (wait) {
+					wait.aborted = true;
+					wait.wake();
+				}
+				return aborted;
+			},
 			drain: () => {
 				const queued = session.clearQueue();
 				return [...queued.steering, ...queued.followUp];
@@ -324,7 +339,11 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				const message = session.messages.slice(start).findLast((entry: any) => entry.role === "assistant") as any;
 				return (
 					message && {
-						final: ["stop", "length"].includes(message.stopReason) && !message.content.some((part: any) => part.type === "toolCall"),
+						// An answer given while its commands still ran is not final if a stop cut the wait.
+						final:
+							["stop", "length"].includes(message.stopReason) &&
+							!message.content.some((part: any) => part.type === "toolCall") &&
+							!childWaits.get(sessionManager.getSessionId())?.cut,
 						stopReason: message.stopReason,
 						errorMessage: message.errorMessage,
 						text: text(message),

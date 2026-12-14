@@ -92,9 +92,13 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   carries over) minus the four task tools (`agent`, `agent_send`, `task_stop`, `task_list`;
   `excludeTools`, a hard registry filter: children cannot start children). It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
   costs ~150 MB and ~0.5 s. The runtime is disposed after every run, which runs `session_shutdown`,
-  so the child's MCP servers and timers stop. A child's `bash` is mypi's, foreground only (no
-  `run_in_background` or `tty`, no move), with the same output file, cut and shell functions: its
-  final answer ends it, and it is told so. Tasks and
+  so the child's MCP servers and timers stop. A child has mypi's whole `bash`, background
+  commands included, and `task_list`, `task_send` and `task_stop` for its own. Its run ends at its
+  final answer, so, like a print run, it waits there for its own commands: once named in a note (stop
+  what will not end by itself), then their ends come as messages. A parent's stop or interrupt ends
+  that wait (Pi gives it no abort signal: the parent marks the child's run aborted in a registry by
+  session id), and commands still running when a child stops are killed. As in Claude Code, a child
+  can leave nothing running; as in Codex, closing it kills its processes. Tasks and
   messages are sent as text: a leading `/` is not a command. A child compacts like any Pi session
   (the user's `compaction` settings; on by default), before a request that would pass the
   threshold and after a context overflow, so a long task continues in a full window.

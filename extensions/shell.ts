@@ -84,11 +84,10 @@ const text = (line: string) => ({ content: [{ type: "text" as const, text: line 
 
 /**
  * Returns a function that registers the `bash` override; tasks.ts calls it at session start (settings
- * are readable only then). A subagent (`child`) gets foreground commands only, with the same output
- * file and cut: its final answer ends it, so a background command would hang it or die unreported.
+ * are readable only then).
  */
 export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string) {
-	return (ctx: ExtensionContext, child = false) => {
+	return (ctx: ExtensionContext) => {
 		const settings = pi.getSettings() as { shellPath?: string; shellCommandPrefix?: string };
 		const shellPath = settings.shellPath ? cliPath(settings.shellPath) : undefined;
 		const local = createLocalBashOperations({ shellPath });
@@ -115,19 +114,15 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 
 		pi.registerTool({
 			...base,
-			description: base.description.replace(PI_TRUNCATION, TRUNCATION) + (child ? "" : BASH_NOTE),
-			parameters: child
-				? base.parameters
-				: Type.Object({
-						...base.parameters.properties,
-						run_in_background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })),
-						tty: Type.Optional(Type.Boolean({ description: TTY_PARAM })),
-					}),
+			description: base.description.replace(PI_TRUNCATION, TRUNCATION) + BASH_NOTE,
+			parameters: Type.Object({
+				...base.parameters.properties,
+				run_in_background: Type.Optional(Type.Boolean({ description: BACKGROUND_PARAM })),
+				tty: Type.Optional(Type.Boolean({ description: TTY_PARAM })),
+			}),
 			async execute(toolCallId, params, signal, onUpdate, ctx) {
-				const { run_in_background, tty: asTty, ...input } = params as { command: string; timeout?: number; run_in_background?: boolean; tty?: boolean };
-				// A child's schema has neither; arguments it sends anyway are ignored.
-				const tty = !child && asTty;
-				const background = !child && (run_in_background || tty);
+				const { run_in_background, tty, ...input } = params as { command: string; timeout?: number; run_in_background?: boolean; tty?: boolean };
+				const background = run_in_background || tty;
 				if (tty) {
 					const unavailable = ttyUnavailable();
 					if (unavailable) throw new Error(unavailable);
@@ -189,8 +184,8 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 							report(id, exec, run);
 							return Promise.resolve({ exitCode: 0 });
 						}
-						// A timeout is the model's own limit: such a command stays in the foreground, as a child's all do.
-						if (child || options.timeout !== undefined) return local.exec(command, cwd, { ...options, onData: (data) => (capture.write(data), options.onData(data)) });
+						// A timeout is the model's own limit: such a command stays in the foreground.
+						if (options.timeout !== undefined) return local.exec(command, cwd, { ...options, onData: (data) => (capture.write(data), options.onData(data)) });
 						return foreground(command, cwd, options);
 					},
 				};
