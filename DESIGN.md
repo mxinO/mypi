@@ -408,6 +408,8 @@ in Pi-free `schedule-core.ts`); the design, with the references compared, is
   Esc drops is skipped, not re-sent. The prompt arrives framed as written earlier: the model does
   it now, unless the user has said otherwise since.
 - **Limits:** 20 schedules, recurring ones end after 30 days, minute resolution, no jitter.
+  One session open in two Pis at once fires each schedule in both: Pi has no session lock, and
+  two writers interleave its session file anyway, so mypi adds none.
 
 ### Web tools are mypi's own
 
