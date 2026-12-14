@@ -309,15 +309,19 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 			await runtime.dispose().catch(() => {});
 			throw error;
 		}
+		// This run's latest answer, as it ends: an earlier run's answer is not this run's report, and a
+		// compaction during the run shortens the session's messages, so they cannot be counted from here.
+		let latest: any;
 		session.subscribe((event: any) => {
 			if (event.type === "message_update") hooks.output();
 			else if (event.type === "tool_execution_start") hooks.toolStart(event.toolCallId, event.toolName);
 			else if (event.type === "tool_execution_end") hooks.toolEnd(event.toolCallId);
-			else if (event.type === "message_end" && event.message.role === "assistant" && event.message.usage) hooks.usage(event.message.usage);
+			else if (event.type === "message_end" && event.message.role === "assistant") {
+				latest = event.message;
+				if (event.message.usage) hooks.usage(event.message.usage);
+			}
 		});
 		const file = sessionManager.getSessionFile();
-		// This run's messages start here: an earlier run's answer is not this run's report.
-		const start = session.messages.length;
 		return {
 			fresh,
 			// A leading "/" in a task is text, not a command.
@@ -347,7 +351,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				return [...queued.steering, ...queued.followUp];
 			},
 			last: () => {
-				const message = session.messages.slice(start).findLast((entry: any) => entry.role === "assistant") as any;
+				const message = latest;
 				return (
 					message && {
 						// An answer given while its commands still ran is not final if a stop cut the wait.
