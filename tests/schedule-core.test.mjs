@@ -148,6 +148,20 @@ test("restore: own records only, ids continue, a passed one-shot is reported and
 	assert.equal(h.add("0 13 * * *", false).id, "s4", "ids are never reused");
 });
 
+test("a time-zone change moves a recurring schedule to the new clock; a one-shot keeps its moment", () => {
+	const first = harness();
+	first.add("0 9 * * *", true);
+	first.add("0 18 15 12 *", false);
+	// Made in Los Angeles: 9:00 there is 12:00 in New York, and the one-shot's moment is 21:00 here.
+	const la = first.latest().map((record) => ({ ...record, zone: "America/Los_Angeles", next: record.next + 3 * 3_600_000 }));
+	const h = harness("2026-12-15T08:00:00");
+	const notices = h.schedules.restore(la, true);
+	assert.deepEqual(notices, [{ user: scheduleNotices.zone("America/Los_Angeles", "America/New_York") }]);
+	assert.equal(localTime(new Date(h.schedules.get("s1").next)), "Tue 2026-12-15 09:00");
+	assert.equal(localTime(new Date(h.schedules.get("s2").next)), "Tue 2026-12-15 21:00");
+	assert.deepEqual(h.schedules.list().map((record) => record.zone), ["America/New_York", "America/New_York"]);
+});
+
 test("restore while inactive changes nothing", () => {
 	const first = harness();
 	first.add("45 9 14 12 *", false);

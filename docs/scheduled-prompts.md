@@ -122,7 +122,8 @@ user typed it.
 - **Expiry:** a one-shot is removed once delivered; a recurring schedule after 30 days, with a last
   delivery that says so (Claude Code's limit, which bounds a forgotten schedule).
 - **Time zone:** the local zone, recorded at creation; if the session is resumed in another zone,
-  the user is told that its times now follow the new zone.
+  the user is told that its times now follow the new zone: a recurring schedule's next run moves
+  to the new zone's clock, and a one-shot keeps the moment it was set for.
 - No jitter: Claude Code spreads a fleet of users over the hour; one user's few schedules do not
   need it.
 

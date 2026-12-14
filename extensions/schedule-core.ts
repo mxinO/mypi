@@ -278,8 +278,11 @@ export class Schedules {
 		}
 		if (active) {
 			for (const from of zones) notices.push({ user: scheduleNotices.zone(from, zone) });
-			for (const record of this.records.values()) {
-				if (record.zone !== zone) this.save({ ...record, zone });
+			// A recurring schedule's next run moves to this zone's clock; a one-shot keeps its moment.
+			for (const record of [...this.records.values()]) {
+				if (record.zone === zone) continue;
+				if (record.recurring && record.next !== undefined) this.advance({ ...record, zone }, now);
+				else this.save({ ...record, zone });
 			}
 		}
 		return notices;
