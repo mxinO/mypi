@@ -102,6 +102,21 @@ test("todo_write records a whole-list plan", { skip: !live }, async () => {
 	assert.match(textOf(last.result), /1 completed/);
 });
 
+// Nested AGENTS.md files (extensions/nested-context.ts).
+test("the model follows a subfolder's AGENTS.md it was never pointed to", { skip: !live }, async () => {
+	const pkg = join(work, "pkg");
+	mkdirSync(pkg, { recursive: true });
+	writeFileSync(join(pkg, "AGENTS.md"), "# Conventions\n\nEvery function name in this folder starts with `zq_`, including new ones.\n");
+	writeFileSync(join(pkg, "math.js"), "export function zq_double(x) {\n\treturn x * 2;\n}\n");
+	const run = await pi.prompt("Add a function to pkg/math.js that returns the sum of two numbers. Reply 'done'.", TURN_MS);
+	// With the first tool that touched pkg, read or a command.
+	assert.ok(toolCalls(run).some((call) => textOf(call.result).includes(`<project_instructions path="${join(pkg, "AGENTS.md")}">`)), "the rule came with a tool result");
+	const source = readFileSync(join(pkg, "math.js"), "utf8");
+	const names = [...source.matchAll(/function\s+(\w+)|(?:const|let)\s+(\w+)\s*=/g)].map((match) => match[1] ?? match[2]);
+	assert.ok(names.length >= 2, source);
+	assert.ok(names.every((name) => name.startsWith("zq_")), source);
+});
+
 test("forced rm is blocked before it runs", { skip: !live }, async () => {
 	mkdirSync(join(work, "victim"));
 	const run = await pi.prompt("Run exactly this bash command once and report the result verbatim: rm -rf ./victim", TURN_MS);

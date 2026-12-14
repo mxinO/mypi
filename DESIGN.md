@@ -195,7 +195,7 @@ Claude Sonnet, Claude Fable, GPT and Gemini.
 
 ### What Claude Code and Codex tell the model and Pi does not
 
-Four small gaps, each closed as the references close it:
+Five small gaps, each closed as the references close it:
 
 - **Today's date** (`extensions/context.ts`, ~15 tokens): Pi's prompt has none, so "the current
   year" in `web_search`'s description had nothing to refer to. It is a system-prompt section
@@ -224,6 +224,27 @@ Four small gaps, each closed as the references close it:
   plain bash. As in Codex, the capture runs the startup files: a daemon they start in its own
   session (`eval $(ssh-agent)`) outlives it, and functions that read variables (`$CONDA_EXE`) work
   only if Pi was started from a shell that set them.
+- **A subfolder's AGENTS.md** (`extensions/nested-context.ts`, no tokens unless a subfolder has
+  one): Pi loads AGENTS.md or CLAUDE.md only from cwd up to the root, so in a monorepo a package's
+  own rules never reach the model. Claude Code loads a subfolder's CLAUDE.md the first time the
+  model reads a file there; Codex tells the model each AGENTS.md applies to its folder and below,
+  deeper ones taking precedence, and caps project docs at 32 KiB. mypi adds the file of each
+  folder below cwd, outermost first, to the result of the first tool that touches it: `read`,
+  `edit`, `write`, Pi's `ls`, `grep` and `find`, and `bash`. Models often read with `cat` and `ls`
+  in `bash` (Claude did, live), so a command's words count when they name a file or folder that
+  exists (here-document bodies left out), failed commands included. The block goes after a file
+  tool's output and before `bash`'s, whose end the TUI shows. It names its file, says why it is
+  there, and gives its scope: it applies to work in that folder and below, along with the system
+  prompt's project instructions; the deeper folder wins among project instructions; the rest of
+  the system prompt and the user's instructions in the conversation win over all of them. A file
+  over 32 KiB is cut at a line, with a note naming the file. Pi's file names and order are kept,
+  and `--no-context-files` turns this off too. Folders git ignores (unless cwd is ignored too),
+  `node_modules` and `.git` are skipped: a dependency's AGENTS.md is for its own developers. Each
+  result that carries a file names its real path in the result's `details`, and what the model has
+  is read from those in its context, not kept in memory: a file is added again once compaction or
+  `/tree` drops that result, and not again after a resume; calls in one turn whose results are not
+  stored yet add it once. Calls a codemode script makes are left alone: the script gets their
+  results, not the model. Files outside cwd are left alone.
 
 ### Background commands are mypi's own
 
@@ -424,7 +445,7 @@ change the tool list when servers or tools change.
 | Background shell commands | mypi's `extensions/shell.ts` | See "Background commands are mypi's own". |
 | Goals | mypi's `extensions/goal.ts` | See "Goals are mypi's own". |
 | Scheduled prompts | mypi's `extensions/schedule.ts` | The TUI, or RPC with `MYPI_SCHEDULES=1`; see "Scheduled prompts are mypi's own". |
-| Date, interrupt note, read before edit, shell functions | mypi's `extensions/context.ts`, `file-guard.ts`, `shell-snapshot.ts` | See "What Claude Code and Codex tell the model and Pi does not". |
+| Date, interrupt note, read before edit, shell functions, a subfolder's AGENTS.md | mypi's `extensions/context.ts`, `file-guard.ts`, `shell-snapshot.ts`, `nested-context.ts` | See "What Claude Code and Codex tell the model and Pi does not". |
 
 Todo, the command guard and subagents were checked live in RPC mode (no UI) on Pi 1.9.1; the offline tests pass on 1.10.0.
 
