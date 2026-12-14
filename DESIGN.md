@@ -92,8 +92,9 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   carries over) minus the four task tools (`agent`, `agent_send`, `task_stop`, `task_list`;
   `excludeTools`, a hard registry filter: children cannot start children). It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
   costs ~150 MB and ~0.5 s. The runtime is disposed after every run, which runs `session_shutdown`,
-  so the child's MCP servers and timers stop. A child keeps Pi's plain foreground `bash` (no
-  `run_in_background`, no move): its final answer ends it, and it is told so. Tasks and
+  so the child's MCP servers and timers stop. A child's `bash` is mypi's, foreground only (no
+  `run_in_background` or `tty`, no move), with the same output file, cut and shell functions: its
+  final answer ends it, and it is told so. Tasks and
   messages are sent as text: a leading `/` is not a command. A child compacts like any Pi session
   (the user's `compaction` settings; on by default), before a request that would pass the
   threshold and after a context overflow, so a long task continues in a full window.
@@ -220,8 +221,8 @@ Six small gaps, each closed as the references close it:
   stdin closed, own process group), checked to load cleanly, and loaded before each command of
   mypi's `bash` (~3 ms for ~65 KB). Only functions: exports already reach commands, and aliases
   would change what a command means (`rm -i`). `command_not_found_handle` is left out, and
-  `extglob` stays on, since bash-completion's functions need it. Only bash. Subagents keep Pi's
-  plain bash. As in Codex, the capture runs the startup files: a daemon they start in its own
+  `extglob` stays on, since bash-completion's functions need it. Only bash. Subagents load them
+  too. As in Codex, the capture runs the startup files: a daemon they start in its own
   session (`eval $(ssh-agent)`) outlives it, and functions that read variables (`$CONDA_EXE`) work
   only if Pi was started from a shell that set them.
 - **A subfolder's AGENTS.md** (`extensions/nested-context.ts`, no tokens unless a subfolder has

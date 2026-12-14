@@ -8,8 +8,8 @@
 // run waits for running tasks and takes their messages instead.
 //
 // Subagents load this extension too (they are sessions in the same harness), marked by CHILD_FLAG:
-// there it adds no `bash` override, so a child keeps Pi's plain bash. A child's final answer ends it,
-// so a background command in a child could only hang it or die unreported.
+// there its `bash` runs foreground commands only (same output file and cut as the parent's). A child's
+// final answer ends it, so a background command in a child could only hang it or die unreported.
 //
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
@@ -111,7 +111,7 @@ export default function (pi: ExtensionAPI) {
 		hub.owner = ctx.sessionManager.getSessionId();
 		oneShot = ctx.mode === "print" || ctx.mode === "json";
 		const child = pi.getFlag(CHILD_FLAG) === true;
-		if (!child) registerBash(ctx);
+		registerBash(ctx, child);
 		// Pi's print mode has no SIGINT handler, and commands run in their own process groups, so Ctrl-C
 		// would end Pi and leave them running: kill them first, then let the default handler end Pi.
 		if (oneShot && !child && !onInterrupt) {

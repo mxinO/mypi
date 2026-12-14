@@ -149,3 +149,49 @@ test("a command moved to the background keeps writing the one file it started", 
 	while (!readFileSync(shortFile, "utf8").includes("after") && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
 	assert.equal(readFileSync(shortFile, "utf8"), "before\nafter\n");
 });
+
+test("a subagent has mypi's guards and output file, and foreground commands only", async () => {
+	const work = join(tmpdir(), `mypi-child-pi-${process.pid}`);
+	mkdirSync(work, { recursive: true });
+	cleanups.push(() => import("node:fs").then((fs) => fs.rmSync(work, { recursive: true, force: true })));
+	const file = join(work, "unread.txt");
+	writeFileSync(file, "alpha\n");
+	// The parent's and the child's requests arrive interleaved: each follows its own script.
+	const isChild = (request) => JSON.stringify(request.messages.find((message) => message.role === "user")?.content ?? "").includes("CHILD-TASK");
+	const scripts = {
+		parent: [() => ({ tool: "agent", args: { description: "child check", prompt: "CHILD-TASK: run the checks." } })],
+		child: [
+			() => ({ tool: "bash", args: { command: "seq 1 5000" } }),
+			() => ({ tool: "edit", args: { path: file, edits: [{ oldText: "alpha", newText: "beta" }] } }),
+			() => ({ tool: "bash", args: { command: "echo in-foreground", run_in_background: true } }),
+			() => ({ text: "child done" }),
+		],
+	};
+	const seen = { parent: [], child: [] };
+	const route = (request) => {
+		const who = isChild(request) ? "child" : "parent";
+		seen[who].push(request);
+		return scripts[who][seen[who].length - 1]?.() ?? { text: "ok" };
+	};
+	const { pi } = await session(Array.from({ length: 20 }, () => route));
+	await pi.prompt("go", 60_000);
+	const deadline = Date.now() + 30_000;
+	while (seen.child.length < 4 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(seen.child.length, 4, "the child ran its script");
+
+	const [first] = seen.child;
+	const names = first.tools.map((tool) => tool.function?.name ?? tool.name);
+	for (const absent of ["agent", "agent_send", "task_stop", "task_list", "task_send", "goal_update"]) assert.ok(!names.includes(absent), `${absent} in ${names}`);
+	const bash = first.tools.find((tool) => (tool.function?.name ?? tool.name) === "bash");
+	const description = bash.function?.description ?? bash.description;
+	assert.ok(description.includes("keeps up to 1000 lines or 8KB from each end") && !description.includes("run_in_background"), description);
+	assert.ok(!JSON.stringify(bash.function?.parameters ?? bash.parameters).includes("run_in_background"));
+
+	const long = lastToolResult(seen.child[1]);
+	const saved = /\n5000\n\n\[Lines 1001-4000 of 5000 omitted above\. Full output: (\S+\/bash-[0-9a-f]{16}\.log)\]$/.exec(long)?.[1];
+	assert.ok(saved, long.slice(-200));
+	assert.equal(readFileSync(saved, "utf8").split("\n").length, 5001);
+	assert.equal(lastToolResult(seen.child[2]), guardTexts.notRead(file, "edit"));
+	assert.equal(readFileSync(file, "utf8"), "alpha\n");
+	assert.equal(lastToolResult(seen.child[3]), "in-foreground\n");
+});
