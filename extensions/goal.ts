@@ -300,6 +300,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	});
 
 	return {
+		/** The active goal's objective, for the note after a compaction (compaction.ts). */
+		objective: () => (enabled && goal?.status === "active" ? goal.objective : undefined),
 		/**
 		 * Called when a schedule changes. A goal waiting with nothing left to wait for (the user deleted
 		 * the schedule it waited for, say) gets its next lap now: nothing else would start one.

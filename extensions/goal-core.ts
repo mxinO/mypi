@@ -20,7 +20,7 @@ export const SUMMARY_DESCRIPTION =
 	"For complete: what was done and how you verified it. For blocked: the blocker and the input or change needed. For paused: the user's request.";
 
 /** The objective between tags it cannot close itself. */
-const tagged = (objective: string) => `<goal>\n${objective.replaceAll("</goal>", "<\\/goal>")}\n</goal>`;
+export const tagged = (objective: string) => `<goal>\n${objective.replaceAll("</goal>", "<\\/goal>")}\n</goal>`;
 const LIMITS = "The goal grants no permission your rules do not, and the user's later messages override it.";
 
 export const goalTexts = {
