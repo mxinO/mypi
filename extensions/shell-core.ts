@@ -5,8 +5,6 @@
 // tail kept in memory for a failure's notification (a success reports only its file). Every command ends in `exit`, which sets its final status
 // once and sends at most one notification.
 import { closeSync, createWriteStream, fstatSync, openSync, readSync, type WriteStream } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { name } from "./agent-helpers.ts";
 import type { Note } from "./agent-core.ts";
@@ -55,19 +53,13 @@ export const OUTPUT_LIMIT = 20 * 1024 * 1024;
 // lines or 50KB, which loses the command's first error or the header of a table and fills a small window.
 const HALF_LINES = 1000;
 const HALF_BYTES = 8 * 1024;
-/** Output longer than this (or than Pi's 2000 lines, which Pi cuts) keeps only its two ends. */
+/** Output longer than this, or than 2000 lines, keeps only its two ends; the whole is in its file. */
 export const CAP_BYTES = 2 * HALF_BYTES;
-/**
- * Pi's note on a truncated result: the lines shown, the total, and the file with the whole output. It
- * ends the text, but for one status line (an exit code, an abort, a timeout), so a note-like line in
- * the output itself is never taken for it. One very long line has its own note, naming the line.
- */
-const PI_TRUNCATED =
-	/\n\n\[Showing (?:lines \d+-\d+ of (\d+)(?: \([^)\n]*\))?|last [^\]\n]* of line (\d+) \(line is [^)\n]*\))\. Full output: ([^\n]+?)\](\n\n[^\n]*)?$/;
+export const CAP_LINES = 2 * HALF_LINES;
 /** The status line Pi ends a failed, aborted or timed-out result with. */
 const PI_STATUS = /\n\n(Command (?:exited with code -?\d+|aborted|timed out after [^\n]*|terminated without an exit code))$/;
 
-/** What the TUI needs to hide the note and show its own warning (Pi's bash details). */
+/** A long result's text, and what Pi's TUI needs to hide its note and show its own warning. */
 export interface Cut {
 	text: string;
 	file: string;
@@ -78,12 +70,12 @@ export interface Cut {
 
 /**
  * The first and last lines of an output of `size` bytes and `total` lines, read through `read`, with a
- * last note naming `file`. Whole lines only: a cut line at the inner edge of either half is dropped. An
+ * last note naming `file` (`saved` says what it holds). Whole lines only: a cut line at the inner edge of either half is dropped. An
  * output whose ends are each one line longer than a half keeps its first and last bytes instead.
  * Nothing when the two ends cover it all.
  */
-function cut(size: number, total: number, read: (start: number, length: number) => string, file: string, status: string): Cut | undefined {
-	if (size <= CAP_BYTES && total <= 2 * HALF_LINES) return undefined;
+function cut(size: number, total: number, read: (start: number, length: number) => string, file: string, status: string, saved = "Full output"): Cut | undefined {
+	if (size <= CAP_BYTES && total <= CAP_LINES) return undefined;
 	let head = read(0, Math.min(HALF_BYTES, size)).split("\n");
 	if (size > HALF_BYTES) head.pop();
 	head = head.slice(0, HALF_LINES);
@@ -96,71 +88,104 @@ function cut(size: number, total: number, read: (start: number, length: number) 
 	const omitted = total - head.length - tail.length;
 	if (head.length && tail.length && omitted > 0) {
 		const range = `lines ${head.length + 1}-${total - tail.length} of ${total}`;
-		const text = `${head.join("\n")}\n\n(${range} omitted)\n\n${tail.join("\n")}\n\n[${range[0]!.toUpperCase()}${range.slice(1)} omitted above. Full output: ${file}]${status}`;
+		const text = `${head.join("\n")}\n\n(${range} omitted)\n\n${tail.join("\n")}\n\n[${range[0]!.toUpperCase()}${range.slice(1)} omitted above. ${saved}: ${file}]${status}`;
 		return { text, file, totalBytes: size, totalLines: total, outputLines: head.length + tail.length };
 	}
 	if (size <= CAP_BYTES) return undefined;
 	// Lines too long to keep whole. A character cut at either edge is dropped.
-	const first = read(0, HALF_BYTES).replace(/�+$/, "");
-	const last = read(size - HALF_BYTES, HALF_BYTES).replace(/^�+/, "");
+	const first = read(0, HALF_BYTES).replace(/\uFFFD+$/, "");
+	const last = read(size - HALF_BYTES, HALF_BYTES).replace(/^\uFFFD+/, "");
 	const range = `bytes ${HALF_BYTES + 1}-${size - HALF_BYTES} of ${size}`;
-	const text = `${first}\n\n(${range} omitted)\n\n${last.replace(/\n$/, "")}\n\n[${range[0]!.toUpperCase()}${range.slice(1)} omitted above. Full output: ${file}]${status}`;
+	const text = `${first}\n\n(${range} omitted)\n\n${last.replace(/\n$/, "")}\n\n[${range[0]!.toUpperCase()}${range.slice(1)} omitted above. ${saved}: ${file}]${status}`;
 	return { text, file, totalBytes: size, totalLines: total, outputLines: first.split("\n").length + last.split("\n").length };
 }
 
 /**
- * A result Pi truncated, with its first and last lines in place of Pi's last ones, read from the file
- * Pi saved. A result Pi could not save is returned as it is, as is everything after Pi's note (the
- * exit status).
+ * A foreground command's output, for mypi's own file: held in memory until it passes CAP_BYTES or
+ * CAP_LINES, then written to the file `path` names, through the same writer (and 20MB cap) as a
+ * background command's. A command moved to the background keeps this file (`open`).
  */
-export function headAndTail(text: string, savedTo?: string): string {
-	const match = PI_TRUNCATED.exec(text);
-	if (!match) return text;
-	const total = Number(match[1] ?? match[2]);
-	const file = match[3]!;
-	// Pi's own temp file only (`<tmpdir>/pi-bash-<16 hex>.log`), and the one it reported when it did.
-	if ((savedTo !== undefined && file !== savedTo) || dirname(file) !== tmpdir() || !/^pi-bash-[0-9a-f]{16}\.log$/.test(basename(file))) return text;
-	let fd: number | undefined;
-	try {
-		fd = openSync(file, "r");
-		const size = fstatSync(fd).size;
-		const read = (start: number, length: number) => {
-			const buffer = Buffer.alloc(length);
-			return buffer.subarray(0, readSync(fd!, buffer, 0, length, start)).toString("utf8");
-		};
-		return cut(size, total, read, file, match[4] ?? "")?.text ?? text;
-	} catch {
-		return text;
-	} finally {
-		if (fd !== undefined) closeSync(fd);
-	}
-}
+export class Capture {
+	private chunks: Buffer[] = [];
+	private bytes = 0;
+	private newlines = 0;
+	private partial = false;
+	private failed = false;
+	private readonly path: () => string;
+	output?: Output;
 
-/**
- * A result Pi kept whole (under its own 50KB) but longer than CAP_BYTES: its two ends, with the whole
- * output saved by `save`, which returns the file. `exitStatus` is the status line Pi added, when the
- * caller knows it (a returned result; "" for none); otherwise a last line shaped like one is taken for it.
- * Nothing when the result is short enough or cannot be saved.
- */
-export function capOutput(text: string, save: (output: string) => string, exitStatus?: string): Cut | undefined {
-	let output = text;
-	let status = "";
-	if (exitStatus === undefined) {
-		const match = PI_STATUS.exec(text);
-		if (match) [output, status] = [text.slice(0, match.index), `\n\n${match[1]}`];
-	} else if (exitStatus && text.endsWith(`\n\n${exitStatus}`)) {
-		[output, status] = [text.slice(0, -exitStatus.length - 2), `\n\n${exitStatus}`];
+	constructor(path: () => string) {
+		this.path = path;
 	}
-	const bytes = Buffer.from(output, "utf8");
-	const total = output.split("\n").length - (output.endsWith("\n") ? 1 : 0);
-	if (bytes.length <= CAP_BYTES && total <= 2 * HALF_LINES) return undefined;
-	let file: string;
-	try {
-		file = save(output);
-	} catch {
-		return undefined;
+
+	write(data: Buffer) {
+		if (this.output) return this.output.write(data);
+		if (this.failed) return;
+		this.chunks.push(data);
+		this.bytes += data.length;
+		for (const byte of data) if (byte === 10) this.newlines++;
+		if (data.length) this.partial = data[data.length - 1] !== 10;
+		// Pi counts an unfinished last line too.
+		if (this.bytes > CAP_BYTES || this.newlines + (this.partial ? 1 : 0) > CAP_LINES) this.open();
 	}
-	return cut(bytes.length, total, (start, length) => bytes.subarray(start, start + length).toString("utf8"), file, status);
+
+	/** The output's file, made now if it was not yet; nothing if it cannot be made. */
+	open(): Output | undefined {
+		if (this.output || this.failed) return this.output;
+		try {
+			this.output = new Output(this.path(), false);
+		} catch {
+			this.failed = true;
+			this.chunks = [];
+			return undefined;
+		}
+		for (const chunk of this.chunks) this.output.write(chunk);
+		this.chunks = [];
+		return this.output;
+	}
+
+	/**
+	 * The result's text from the file, once the command has ended: its two ends when long, else all of
+	 * it, followed by `status` (the status line Pi added, when the caller knows it, "" for none;
+	 * otherwise a last line of `text` shaped like one). Nothing when the output stayed short or its file
+	 * could not be written: Pi's text stands.
+	 */
+	async result(text: string, exitStatus?: string): Promise<{ text: string; cut?: Cut } | undefined> {
+		const output = this.output;
+		if (!output) return undefined;
+		await output.close();
+		if (output.error) return undefined;
+		let status = "";
+		if (exitStatus === undefined) {
+			const match = PI_STATUS.exec(text);
+			if (match) status = `\n\n${match[1]}`;
+		} else if (exitStatus) status = `\n\n${exitStatus}`;
+		let fd: number | undefined;
+		try {
+			fd = openSync(output.file, "r");
+			const fileRead = (start: number, length: number) => {
+				const buffer = Buffer.alloc(length);
+				return buffer.subarray(0, readSync(fd!, buffer, 0, length, start)).toString("utf8");
+			};
+			if (output.capped) {
+				// The file stopped at OUTPUT_LIMIT: the start is read from it, the end from memory.
+				const end = Buffer.from(output.tail);
+				const read = (start: number, length: number) => (start === 0 ? fileRead(0, length) : end.subarray(Math.max(0, end.length - length)).toString("utf8"));
+				const result = cut(output.totalBytes, output.lines, read, output.file, status, `The first ${OUTPUT_LIMIT / 1024 / 1024} MB are saved`);
+				return result && { text: result.text, cut: result };
+			}
+			const size = fstatSync(fd).size;
+			const result = cut(size, output.lines, fileRead, output.file, status);
+			if (result) return { text: result.text, cut: result };
+			// Cleaning (terminal escapes, progress bars) brought it under the cap.
+			const whole = fileRead(0, size).replace(/\n$/, "");
+			return { text: whole ? `${whole}${status}` : status ? status.slice(2) : "(no output)" };
+		} catch {
+			return undefined;
+		} finally {
+			if (fd !== undefined) closeSync(fd);
+		}
+	}
 }
 
 const TAIL_KEEP = 8 * 1024;
@@ -176,11 +201,24 @@ const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-
 // Control characters other than tab and newline (a carriage return is handled before).
 const CONTROL = /[\x00-\x08\x0b-\x1f\x7f]/g;
 
+// An escape sequence the chunk ends inside of, held for the next chunk.
+const OPEN_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*)?$/;
+/** Longest unfinished escape held back; a longer one is dropped as noise. */
+const OPEN_ESCAPE_CHARS = 256;
+
 /** Cleans streamed terminal output: no escapes, and a carriage return (progress bars) ends a line. */
 export function cleaner() {
 	let pendingCR = false;
+	let held = "";
 	return (text: string) => {
-		let out = text.replace(ANSI, "");
+		let out = held + text;
+		held = "";
+		const open = OPEN_ESCAPE.exec(out);
+		if (open) {
+			if (out.length - open.index <= OPEN_ESCAPE_CHARS) held = out.slice(open.index);
+			out = out.slice(0, open.index);
+		}
+		out = out.replace(ANSI, "");
 		// A "\r\n" split across chunks: the "\r" already ended the line.
 		if (pendingCR && out.startsWith("\n")) out = out.slice(1);
 		if (out) pendingCR = out.endsWith("\r");
@@ -208,18 +246,30 @@ export function tailOf(text: string): string {
  * One command's output file and in-memory tail. A `tty` command's output goes through its terminal's
  * line cleaner instead, and an unfinished line (a prompt) is written once the output goes quiet.
  */
-class Output {
+export class Output {
 	private readonly stream: WriteStream;
+	/** The command's output lines, counting an unfinished last one, past the file's cap too. */
+	get lines(): number {
+		return this.newlines + (this.partial ? 1 : 0);
+	}
+	private newlines = 0;
+	private partial = false;
+	/** The command's output bytes, past the file's cap too. */
+	totalBytes = 0;
 	private readonly decoder = new StringDecoder("utf8");
 	private readonly clean = cleaner();
 	private bytes = 0;
-	private capped = false;
+	/** The file stopped at OUTPUT_LIMIT; the output went on (its end is in `tail`). */
+	capped = false;
 	private quiet?: NodeJS.Timeout;
 	readonly term?: Term;
 	tail = "";
 	error?: string;
 
+	readonly file: string;
+
 	constructor(file: string, tty: boolean) {
+		this.file = file;
 		this.stream = createWriteStream(file, { flags: "a" });
 		this.stream.on("error", (error) => {
 			this.error ??= error.message;
@@ -239,8 +289,11 @@ class Output {
 	private append(text: string) {
 		if (!text) return;
 		this.tail = (this.tail + text).slice(-TAIL_KEEP);
-		if (this.capped || this.error) return;
 		const size = Buffer.byteLength(text);
+		this.totalBytes += size;
+		for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) this.newlines++;
+		this.partial = !text.endsWith("\n");
+		if (this.capped || this.error) return;
 		if (this.bytes + size > OUTPUT_LIMIT) {
 			this.capped = true;
 			this.stream.write(`\n[mypi: output stopped here at ${OUTPUT_LIMIT / 1024 / 1024} MB; the command kept running.]\n`);
@@ -386,12 +439,13 @@ export class Shells {
 
 	/**
 	 * Registers a running command under `id` (from nextId) and opens its output file (its directory must
-	 * exist). `abort` kills it; whoever runs it reports the end with `exit`.
+	 * exist), or takes over `output`, the file a foreground command was already writing (`fields.file`).
+	 * `abort` kills it; whoever runs it reports the end with `exit`.
 	 */
-	start(fields: { id: string; command: string; file: string; owner: string }, abort: () => void, input?: TtyInput): ShellRecord {
+	start(fields: { id: string; command: string; file: string; owner: string }, abort: () => void, input?: TtyInput, output?: Output): ShellRecord {
 		if (this.closed) throw new Error("This session is closing; no new background commands can start.");
 		const record: ShellRecord = { ...fields, label: labelOf(fields.command), status: "running", ...(input ? { tty: true } : {}) };
-		const output = new Output(fields.file, Boolean(input));
+		output ??= new Output(fields.file, Boolean(input));
 		// A `tty` command's start result reads its first output: that reader counts from the start, so
 		// an end that comes before the read begins is held for it too.
 		const live: Live = { record, output, abort, term: output.term, input, readers: input ? 1 : 0 };

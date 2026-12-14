@@ -78,7 +78,9 @@ test("a long bash result keeps its first and last lines; the description says so
 	const text = lastToolResult(model.requests[1]);
 	assert.ok(text.startsWith("1\n2\n3\n"), text.slice(0, 20));
 	assert.ok(text.includes("\n1000\n\n(lines 1001-4000 of 5000 omitted)\n\n4001\n"));
-	assert.match(text, /\n5000\n\n\[Lines 1001-4000 of 5000 omitted above\. Full output: \S+pi-bash-[0-9a-f]{16}\.log\]\n\nCommand exited with code 3$/);
+	const match = /\n5000\n\n\[Lines 1001-4000 of 5000 omitted above\. Full output: (\S+\/mypi-\d+\/[^/]+\/bash-[0-9a-f]{16}\.log)\]\n\nCommand exited with code 3$/.exec(text);
+	assert.ok(match, text.slice(-200));
+	assert.equal(readFileSync(match[1], "utf8"), Array.from({ length: 5000 }, (_, i) => `${i + 1}\n`).join(""));
 	const bash = model.requests[0].tools.find((tool) => (tool.function?.name ?? tool.name) === "bash");
 	const description = bash.function?.description ?? bash.description;
 	assert.ok(description.includes("keeps up to 1000 lines or 8KB from each end"), description);
@@ -97,9 +99,53 @@ test("a bash result over 16KB that Pi keeps whole is cut the same way, its whole
 	assert.ok(text.includes(`\n${pad(kept)}\n\n(lines ${kept + 1}-${1000 - kept} of 1000 omitted)\n\n${pad(1001 - kept)}\n`));
 	const match = /\n\[Lines \d+-\d+ of 1000 omitted above\. Full output: (\S+\/bash-[0-9a-f]{16}\.log)\]$/.exec(text);
 	assert.ok(match, text.slice(-160));
-	const { readFileSync } = await import("node:fs");
 	const saved = readFileSync(match[1], "utf8").split("\n");
 	assert.equal(saved.length, 1001);
 	assert.equal(saved[499], pad(500));
 	assert.ok(Buffer.byteLength(text) < 16 * 1024 + 200, String(Buffer.byteLength(text)));
+});
+
+test("a command's whole output is in mypi's file only: Pi's own copy is removed", async () => {
+	// Over Pi's 50KB, so Pi saves a copy too; the mark finds it among other runs' files.
+	const mark = `mark-${process.pid}-${Date.now()}`;
+	// Over 1MB, so Pi's structured result names its copy too.
+	const { model, pi } = await session([() => ({ tool: "bash", args: { command: `seq 1 60000 | sed "s/^/${mark} /"` } }), () => ({ text: "done" })]);
+	const events = await pi.prompt("go", 60_000);
+	const text = lastToolResult(model.requests[1]);
+	const file = /Full output: (\S+\/bash-[0-9a-f]{16}\.log)\]$/.exec(text)?.[1];
+	assert.ok(file, text.slice(-200));
+	assert.equal(readFileSync(file, "utf8").split("\n").length, 60001);
+	// Pi did make its copy (its live updates say the output was truncated), and its TUI named mypi's file.
+	const updates = events.filter((event) => event.type === "tool_execution_update" && event.partialResult?.details?.truncation?.truncated);
+	assert.ok(updates.length > 0, "Pi saved a copy");
+	assert.ok(updates.every((event) => event.partialResult.details.fullOutputPath === file));
+	const end = events.find((event) => event.type === "tool_execution_end");
+	assert.equal(end.result.structuredContent?.full_output_path, file);
+	const { readdirSync } = await import("node:fs");
+	const piCopies = readdirSync(tmpdir()).filter((name) => /^pi-bash-[0-9a-f]{16}\.log$/.test(name) && readFileSync(join(tmpdir(), name), "utf8").includes(mark));
+	assert.deepEqual(piCopies, []);
+});
+
+test("a command moved to the background keeps writing the one file it started", async () => {
+	const { model, pi } = await session(
+		[() => ({ tool: "bash", args: { command: "seq 1 3000; sleep 3; echo after-move" } }), () => ({ text: "done" })],
+		{ MYPI_TEST_MOVE_SECONDS: "1" },
+	);
+	await pi.prompt("go", 60_000);
+	const text = lastToolResult(model.requests[1]);
+	const file = /moved to the background as b\d+; .* Its output is written to (\S+\/bash-[0-9a-f]{16}\.log);/.exec(text)?.[1];
+	assert.ok(file, text.slice(0, 300));
+	const deadline = Date.now() + 15_000;
+	while (!readFileSync(file, "utf8").includes("after-move") && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(readFileSync(file, "utf8"), `${Array.from({ length: 3000 }, (_, i) => `${i + 1}\n`).join("")}after-move\n`);
+
+	// Short before the move: its file is made then, with what came before.
+	const short = await session([() => ({ tool: "bash", args: { command: "echo before; sleep 3; echo after" } }), () => ({ text: "done" })], { MYPI_TEST_MOVE_SECONDS: "1" });
+	await short.pi.prompt("go", 60_000);
+	const shortText = lastToolResult(short.model.requests[1]);
+	const shortFile = /Its output is written to (\S+\/bash-[0-9a-f]{16}\.log);/.exec(shortText)?.[1];
+	assert.ok(shortFile, shortText.slice(0, 300));
+	const until = Date.now() + 15_000;
+	while (!readFileSync(shortFile, "utf8").includes("after") && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(readFileSync(shortFile, "utf8"), "before\nafter\n");
 });

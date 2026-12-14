@@ -7,23 +7,22 @@
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { BashOperations, ExtensionAPI, ExtensionContext, TruncationResult } from "@earendil-works/pi-coding-agent";
 import { createBashToolDefinition, createLocalBashOperations, getShellConfig } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { cliPath } from "./agent-helpers.ts";
-import { BASH_NOTE, CAP_BYTES, capOutput, type Exit, headAndTail, MOVE_MINUTES, type Shells, tailOf } from "./shell-core.ts";
+import { BASH_NOTE, CAP_BYTES, CAP_LINES, Capture, type Exit, MOVE_MINUTES, type Output, type Shells, tailOf } from "./shell-core.ts";
 import { snapshotFunctions, withFunctions } from "./shell-snapshot.ts";
 import { prepareTty, type TtyRun, ttyUnavailable } from "./tty.ts";
 
-// Pi's description says it keeps the last lines; mypi keeps the first and the last (headAndTail).
+// Pi's description says it keeps the last lines; mypi keeps the first and the last, from its own file
+// (Capture in shell-core.ts).
 const PI_TRUNCATION = "Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file.";
 const TRUNCATION = "Output over 2000 lines or 16KB keeps up to 1000 lines or 8KB from each end, whichever is less, and the whole output is saved to a file the result names.";
 
-/** Output a foreground command keeps in memory, so a moved command's file starts with it. */
-const KEEP_BYTES = 1024 * 1024;
 // The live tests shorten the move; nothing else sets this.
 const moveAfterMs = (Number(process.env.MYPI_TEST_MOVE_SECONDS) || MOVE_MINUTES * 60) * 1000;
 
@@ -129,16 +128,32 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					if (unavailable) throw new Error(unavailable);
 				}
 				let started: { id: string; file: string } | undefined;
+				// A foreground command's output, in mypi's own file once it is long; Pi's own copy is removed.
+				const capture = new Capture(() => join(outputDir(ctx), `bash-${randomBytes(8).toString("hex")}.log`));
+				let piFile: string | undefined;
+				const piFileOf = (details: unknown) => {
+					const path = (details as { fullOutputPath?: string } | undefined)?.fullOutputPath;
+					if (path && dirname(path) === tmpdir() && /^pi-bash-[0-9a-f]{16}\.log$/.test(basename(path))) piFile = path;
+				};
+				const removePiFile = () => {
+					if (!piFile) return;
+					try {
+						unlinkSync(piFile);
+					} catch {
+						// Already gone.
+					}
+				};
 
 				// Registers a running command; its end is reported by shell-core. A `tty` command's terminal
 				// is prepared here, once its id is known.
-				const adopt = (abort: () => void, terminal?: (dir: string, id: string) => TtyRun) => {
+				// A foreground command moved to the background keeps the file it was writing (`output`).
+				const adopt = (abort: () => void, terminal?: (dir: string, id: string) => TtyRun, output?: Output) => {
 					const id = shells.nextId();
 					const dir = outputDir(ctx);
-					const file = join(dir, `${id}.log`);
+					const file = output?.file ?? join(dir, `${id}.log`);
 					const run = terminal?.(dir, id);
 					try {
-						shells.start({ id, command: input.command, file, owner: owner() }, () => (run?.kill(), abort()), run?.input);
+						shells.start({ id, command: input.command, file, owner: owner() }, () => (run?.kill(), abort()), run?.input, output);
 					} catch (error) {
 						run?.cleanup();
 						throw error;
@@ -170,7 +185,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 							return Promise.resolve({ exitCode: 0 });
 						}
 						// A timeout is the model's own limit: such a command stays in the foreground.
-						if (options.timeout !== undefined) return local.exec(command, cwd, options);
+						if (options.timeout !== undefined) return local.exec(command, cwd, { ...options, onData: (data) => (capture.write(data), options.onData(data)) });
 						return foreground(command, cwd, options);
 					},
 				};
@@ -181,18 +196,10 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					if (options.signal?.aborted) controller.abort();
 					else options.signal?.addEventListener("abort", onAbort, { once: true });
 					let moved: string | undefined;
-					const kept: Buffer[] = [];
-					let keptBytes = 0;
-					let dropped = false;
 					const onData = (data: Buffer) => {
 						if (moved) return shells.write(moved, data);
 						options.onData(data);
-						kept.push(data);
-						keptBytes += data.length;
-						while (keptBytes > KEEP_BYTES && kept.length > 1) {
-							keptBytes -= kept.shift()!.length;
-							dropped = true;
-						}
+						capture.write(data);
 					};
 					const run = local.exec(command, cwd, { ...options, signal: controller.signal, onData });
 					let settled = false;
@@ -201,10 +208,9 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 							// A command that ended, or that Esc is killing, is not moved.
 							if (settled || controller.signal.aborted) return;
 							try {
-								const { id, file } = adopt(() => controller.abort());
-								if (dropped) shells.write(id, "[mypi: earlier output was not kept]\n");
-								for (const data of kept) shells.write(id, data);
-								kept.length = 0;
+								const output = capture.open();
+								if (!output) return;
+								const { id, file } = adopt(() => controller.abort(), undefined, output);
 								moved = id;
 								options.signal?.removeEventListener("abort", onAbort);
 								report(id, run);
@@ -240,54 +246,61 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					if (shells.get(id)?.status !== "running") return text(`Ran ${id} in a terminal; its output is in ${file}.\n\n${first}`);
 					return text(`Started background command ${id} in a terminal; type into it with task_send. Its output is written to ${file}, and a message reports when it ends.\n\n${first}`);
 				};
-				// The whole of an output too long to keep, beside the session's other output files.
-				const save = (output: string) => {
-					const file = join(outputDir(ctx), `bash-${randomBytes(8).toString("hex")}.log`);
-					writeFileSync(file, output, { mode: 0o600, flag: "wx" });
-					return file;
-				};
-				// Pi's cut when Pi made one; otherwise mypi's own.
-				const cutMessage = (text: string) => {
-					const fromPi = headAndTail(text);
-					return fromPi !== text ? fromPi : (capOutput(text, save)?.text ?? text);
+				// Pi's TUI names mypi's file, not Pi's own copy.
+				const update: typeof onUpdate = (partial) => {
+					piFileOf(partial.details);
+					const file = capture.output && !capture.output.error ? capture.output.file : undefined;
+					onUpdate?.(file && partial.details ? { ...partial, details: { ...partial.details, fullOutputPath: file } } : partial);
 				};
 				try {
-					const result = await definition.execute(toolCallId, input, signal, onUpdate, ctx);
+					const result = await definition.execute(toolCallId, input, signal, update, ctx);
+					piFileOf(result.details);
 					if (!started) {
 						const first = result.content[0];
 						if (first?.type !== "text") return result;
-						const withText = (text: string, details = result.details) => ({ ...result, content: [{ ...first, text }, ...result.content.slice(1)], details });
-						const savedTo = (result.details as { fullOutputPath?: string } | undefined)?.fullOutputPath;
-						if (savedTo) return withText(headAndTail(first.text, savedTo));
 						const exitCode = (result as { structuredContent?: { exit_code?: number } }).structuredContent?.exit_code;
 						const status = !result.isError ? "" : exitCode !== undefined ? `Command exited with code ${exitCode}` : undefined;
-						const capped = capOutput(first.text, save, status);
-						if (!capped) return result;
+						const own = await capture.result(first.text, status);
+						if (!own) return result;
+						removePiFile();
+						const content = [{ ...first, text: own.text }, ...result.content.slice(1)];
+						// Pi's structured result names its own copy, which is gone.
+						const structured = result.structuredContent;
+						const structuredContent =
+							structured && typeof structured === "object" && !Array.isArray(structured) && "full_output_path" in structured
+								? { ...structured, full_output_path: capture.output!.file }
+								: structured;
+						const { cut } = own;
+						if (!cut) return { ...result, content, structuredContent, details: undefined };
 						// Pi's own shape, so its TUI hides the note and shows the file in its warning.
 						const truncation: TruncationResult = {
-							content: capped.text,
+							content: cut.text,
 							truncated: true,
 							truncatedBy: "bytes",
-							totalLines: capped.totalLines,
-							totalBytes: capped.totalBytes,
-							outputLines: capped.outputLines,
-							outputBytes: Buffer.byteLength(capped.text),
+							totalLines: cut.totalLines,
+							totalBytes: cut.totalBytes,
+							outputLines: cut.outputLines,
+							outputBytes: Buffer.byteLength(cut.text),
 							lastLinePartial: false,
 							firstLineExceedsLimit: false,
-							maxLines: 2000,
+							maxLines: CAP_LINES,
 							maxBytes: CAP_BYTES,
 						};
-						return withText(capped.text, { ...(result.details ?? {}), truncation, fullOutputPath: capped.file });
+						return { ...result, content, structuredContent, details: { ...(result.details ?? {}), truncation, fullOutputPath: cut.file } };
 					}
 					return startedText(started);
 				} catch (error) {
 					// The command runs whatever Pi's bash did after starting it: say so, so it is not started twice.
 					if (started) return startedText(started);
-					// An abort or a timeout: Pi's error carries the output.
+					// An abort or a timeout: Pi's error carries the output, and mypi's file all of it.
 					if (!(error instanceof Moved)) {
-						const message = error instanceof Error ? cutMessage(error.message) : undefined;
-						throw message !== undefined && message !== (error as Error).message ? new Error(message) : error;
+						const own = error instanceof Error ? await capture.result(error.message) : undefined;
+						if (!own) throw error;
+						removePiFile();
+						throw new Error(own.text);
 					}
+					// The moved command's output goes on in mypi's file.
+					removePiFile();
 					return text(
 						`[Still running after ${MOVE_MINUTES} minutes, so it was moved to the background as ${error.id}; a message reports when it ends. Its output is written to ${error.file}; the last lines so far follow.]\n\n${error.tail || "(no output)"}`,
 					);

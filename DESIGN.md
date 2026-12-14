@@ -288,16 +288,21 @@ and `/tasks`.
   settings' `shellPath` and `shellCommandPrefix` and shell operations that wrap Pi's own, so the
   prefix, session environment (`PI_SESSION_ID`…), truncation and rendering are Pi's. A background
   call starts the real command with its own abort controller and returns at once. A foreground call
-  without `timeout` still running after 2 minutes is registered as a background command (its
-  output so far, up to 1 MB, is written first), detached from Esc, and returned early.
+  without `timeout` still running after 2 minutes is registered as a background command that keeps
+  the file it was already writing, detached from Esc, and returned early.
 - **A long result keeps its start and its end**, like Codex (which cuts the middle of exec output):
   the first and last 1000 lines or 8KB each, so one command costs at most about 16KB of context
   (Pi keeps 50KB). Whole lines only (one very long line keeps its first and last bytes), with a note
-  naming what was left out and the file holding the whole output: the file Pi saved when Pi cut it,
-  or one mypi saves beside the session's other output files when Pi kept it whole. Pi keeps only the
-  end, which loses a command's first error or a table's header. An output Pi could not save stays as
-  Pi cut it. Live checks on Claude, GPT and Gemini, with the one error in the cut middle: each found
-  it, by grepping the named file or rerunning the command through grep.
+  naming what was left out and the file holding the whole output. Pi keeps only the end, which
+  loses a command's first error or a table's header. Live checks on Claude, GPT and Gemini, with the
+  one error in the cut middle: each found it, by grepping the named file or rerunning the command
+  through grep.
+- **mypi owns every output file.** Output passes through mypi on its way to Pi, so a foreground
+  command's output past 16KB or 2000 lines goes to mypi's file, through the same writer as a
+  background command's: cleaned of terminal escapes, stopped at 20MB while the command runs on. The
+  cut is made from that file; Pi's own copy (made past 50KB) is removed, and Pi's TUI names mypi's
+  file. A command moved to the background keeps the same file, so each command has one. If mypi's
+  file cannot be written, Pi's own result stands.
 - **Every end is reported once** (`extensions/shell-core.ts`, Pi-free and unit-tested): exit code,
   timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message
   naming the output file. A success says only that (the model reads the file if it needs more); a
