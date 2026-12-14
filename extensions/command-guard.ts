@@ -21,7 +21,7 @@ export const GIT_RULE =
 	"Unless the user asked for it (an earlier instruction counts), do not commit, amend, create branches, push, change git config or skip hooks (--no-verify). Changes you did not make, whether staged, unstaged or untracked, are someone else's work: do not revert, overwrite or commit them unless the user asked.";
 
 export const REASON =
-	"Blocked: forced rm (-f/--force) is not allowed. Unless the user asked for this exact deletion, do not delete these targets another way (another command, tool or script); move them aside or ask the user.";
+	"Blocked: forced rm (-f/--force) is not allowed. Unless the user asked for this exact deletion, or you created every one of these targets in this task and no one else has changed them since, do not delete them another way (another command, tool or script); move them aside or ask the user.";
 
 // Codex's limit; a deeper chain of wrappers is treated as dangerous.
 const MAX_DEPTH = 8;
