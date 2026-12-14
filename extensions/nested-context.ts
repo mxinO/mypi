@@ -20,6 +20,8 @@ import { resolveToolPath } from "./file-guard.ts";
 /** The names Pi looks for in each folder, in its order; the first that is a file is used. */
 export const CONTEXT_FILES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 export const MAX_BYTES = 32 * 1024;
+/** Bytes of instruction files one result adds; the rest are added by the next access to their folder. */
+const RESULT_BYTES = 32 * 1024;
 const FILE_TOOLS = new Set(["read", "edit", "write"]);
 const SEARCH_TOOLS = new Set(["ls", "grep", "find"]);
 const MAX_WORDS = 200;
@@ -33,11 +35,42 @@ export function foldersBelow(cwd: string, path: string): string[] {
 	if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return [];
 	const parts = rel.split(sep);
 	const folders: string[] = [];
+	const nested = inRepository(cwd);
 	for (let i = 0; i < parts.length; i++) {
 		if (SKIPPED.has(parts[i]!)) break;
-		folders.push(join(cwd, ...parts.slice(0, i + 1)));
+		const folder = join(cwd, ...parts.slice(0, i + 1));
+		// Another repository cloned inside this one (a dependency, or one being studied) is not this
+		// project: its instructions are not loaded. A submodule's `.git` is a file, so a submodule's are.
+		if (nested && isDirectory(join(folder, ".git"))) break;
+		folders.push(folder);
 	}
 	return folders;
+}
+
+const isDirectory = (path: string) => {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+};
+
+const repositories = new Map<string, boolean>();
+/** Whether `cwd` is in a git repository (a `.git` in it or a folder above); asked once per cwd. */
+function inRepository(cwd: string): boolean {
+	let known = repositories.get(cwd);
+	if (known !== undefined) return known;
+	known = false;
+	for (let folder = cwd; ; folder = dirname(folder)) {
+		try {
+			statSync(join(folder, ".git"));
+			known = true;
+			break;
+		} catch {}
+		if (dirname(folder) === folder) break;
+	}
+	repositories.set(cwd, known);
+	return known;
 }
 
 /** The words of a shell command that may be paths: split at spaces, quotes and operators, globs cut off. */
@@ -204,6 +237,7 @@ export default function (pi: ExtensionAPI) {
 
 		const blocks: string[] = [];
 		const files: string[] = [];
+		let bytes = 0;
 		for (const { file, key } of found) {
 			if (have.has(key)) continue;
 			let content: string;
@@ -212,8 +246,12 @@ export default function (pi: ExtensionAPI) {
 			} catch {
 				continue;
 			}
+			const block = nestedText(file, content);
+			// Not marked as in context, so a later access to its folder adds it.
+			if (blocks.length && bytes + Buffer.byteLength(block) > RESULT_BYTES) continue;
+			bytes += Buffer.byteLength(block);
 			pending.set(key, event.toolCallId);
-			blocks.push(nestedText(file, content));
+			blocks.push(block);
 			files.push(key);
 		}
 		if (blocks.length === 0) return;

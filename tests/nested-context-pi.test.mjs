@@ -58,3 +58,29 @@ test("a subfolder's AGENTS.md reaches the model with the first file read there, 
 	assert.ok(withSub.includes("SUB-RULE"), withSub);
 	assert.ok(!withSub.includes("PKG-RULE"), "not added again after the resume");
 });
+
+test("one result adds at most 32 KiB of instruction files; the rest come with the next access to their folder", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "mypi-nested-cap-"));
+	cleanups.push(() => rmSync(cwd, { recursive: true, force: true }));
+	for (const name of ["a", "b", "c"]) {
+		mkdirSync(join(cwd, name));
+		writeFileSync(join(cwd, name, "AGENTS.md"), `RULE-${name.toUpperCase()}\n${"x".repeat(20 * 1024)}\n`);
+		writeFileSync(join(cwd, name, "f.txt"), `${name}\n`);
+	}
+	const model = await fakeModel([
+		() => ({ tool: "bash", args: { command: "cat a/f.txt b/f.txt c/f.txt" } }),
+		() => ({ tool: "bash", args: { command: "cat b/f.txt" } }),
+		() => ({ text: "done" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	cleanups.push(model.close, () => agent.cleanup());
+	const pi = startMypi({ agent, cwd });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	const first = lastToolResult(model.requests[1]);
+	assert.ok(first.includes("RULE-A") && !first.includes("RULE-B") && !first.includes("RULE-C"), first.slice(0, 300));
+	const second = lastToolResult(model.requests[2]);
+	assert.ok(second.includes("RULE-B") && !second.includes("RULE-A"), second.slice(0, 300));
+});

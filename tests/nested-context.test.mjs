@@ -1,7 +1,7 @@
 // extensions/nested-context.ts: which folders count, the block's text, and what the model already has.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -181,4 +181,27 @@ let handlers = 0; nested({ on: () => handlers++ }); console.log(handlers);`;
 	assert.equal(run([]), "1");
 	assert.equal(run(["--no-context-files"]), "0");
 	assert.equal(run(["-nc"]), "0");
+});
+
+test("a repository cloned inside the project is not the project: its folders are left out; a submodule's are kept", () => {
+	const root = mkdtempSync(join(tmpdir(), "mypi-nested-clone-"));
+	try {
+		mkdirSync(join(root, ".git"));
+		mkdirSync(join(root, "vendor", "lib", ".git"), { recursive: true });
+		mkdirSync(join(root, "vendor", "lib", "src"), { recursive: true });
+		mkdirSync(join(root, "sub", "src"), { recursive: true });
+		writeFileSync(join(root, "sub", ".git"), "gitdir: ../.git/modules/sub\n");
+		assert.deepEqual(foldersBelow(root, join(root, "vendor", "lib", "src", "a.c")), [join(root, "vendor")]);
+		assert.deepEqual(foldersBelow(root, join(root, "sub", "src", "a.c")), [join(root, "sub"), join(root, "sub", "src")]);
+		// A cwd outside any repository holds the user's own repositories: theirs are loaded.
+		const plain = mkdtempSync(join(tmpdir(), "mypi-nested-plain-"));
+		try {
+			mkdirSync(join(plain, "proj", ".git"), { recursive: true });
+			if (!existsSync(join(tmpdir(), ".git"))) assert.deepEqual(foldersBelow(plain, join(plain, "proj", "a.c")), [join(plain, "proj")]);
+		} finally {
+			rmSync(plain, { recursive: true, force: true });
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });
