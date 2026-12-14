@@ -330,6 +330,41 @@ test("SIGTERM during a turn: a background command is reported as stopped by the 
 	assert.doesNotMatch(seen, /failed with exit code 137/);
 });
 
+test("an end notification still queued when Pi quits is kept and seen once when the session is continued", async () => {
+	const model = await fakeModel([
+		() => ({ tool: "bash", args: { command: "sleep 1; echo queued-note", run_in_background: true } }),
+		// The background command ends while this runs, so its notification waits in Pi's queue.
+		() => ({ tool: "bash", args: { command: "sleep 30" } }),
+		// After the restart.
+		() => ({ text: "noted" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	cleanups.push(model.close, () => agent.cleanup());
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	void pi.prompt("go", 60_000).catch(() => {});
+	const deadline = Date.now() + 30_000;
+	while (model.requests.length < 2) {
+		if (Date.now() > deadline) throw new Error("the foreground command never started");
+		await new Promise((done) => setTimeout(done, 100));
+	}
+	await new Promise((done) => setTimeout(done, 2500));
+	assert.doesNotMatch(JSON.stringify(model.requests[1].messages), /queued-note\) exited/, "it ended after the foreground command started");
+	const exited = new Promise((done) => pi.child.on("exit", done));
+	pi.child.kill("SIGTERM");
+	await exited;
+
+	const again = startMypi({ agent, extraArgs: ["-c"] });
+	cleanups.push(() => again.close());
+	await again.request({ type: "get_state" }, 60_000);
+	await again.prompt("what happened?", 60_000);
+	const seen = JSON.stringify(model.requests.at(-1).messages);
+	const note = /Background command b1 \(sleep 1; echo queued-note\) exited with code 0/g;
+	assert.equal(seen.match(note)?.length, 1, seen.slice(-2000));
+});
+
 test("after a compaction, a file read before it must be read again before an edit", async () => {
 	const work = join(tmpdir(), `mypi-guard-compact-${process.pid}`);
 	mkdirSync(work, { recursive: true });
