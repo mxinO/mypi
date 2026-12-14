@@ -468,9 +468,15 @@ const tidy = (markdown: string) => markdown.replace(/\n{3,}/g, "\n\n").trim();
  * An HTML page as markdown: Readability's article when it found one holding at least half the page's
  * visible text, else the whole body without scripts, styles and images.
  */
+const HIDDEN_STYLE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i;
+
 export function htmlToMarkdown(html: string, url: string): { title?: string; markdown: string } {
 	const { document } = parseHTML(html);
-	for (const node of document.querySelectorAll("script, style, noscript, svg, template, iframe, nav, [role=navigation], [aria-hidden=true]")) node.remove();
+	for (const node of document.querySelectorAll("script, style, noscript, svg, template, iframe, nav, [role=navigation], [aria-hidden=true], [hidden]")) node.remove();
+	// Text a reader cannot see is dropped too, so a page cannot hide words meant only for the model.
+	for (const node of document.querySelectorAll("[style]")) {
+		if (HIDDEN_STYLE.test(node.getAttribute("style") ?? "")) node.remove();
+	}
 	// Links the model can follow: absolute http(s), without tooltip titles; others keep only their text.
 	for (const link of document.querySelectorAll("a[href]")) {
 		link.removeAttribute("title");

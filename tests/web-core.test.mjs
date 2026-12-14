@@ -316,3 +316,12 @@ test("inline links in the answer lose the service's utm_source tag, and only tho
 		].join("\n"),
 	);
 });
+
+test("text a reader cannot see is dropped", () => {
+	const html = `<html><body><div>Shown ONE. <span hidden>HIDDEN1</span><p style="color: red; display : none !important">HIDDEN2</p><div style="visibility:hidden">HIDDEN3</div><span aria-hidden="true">HIDDEN4</span><span style="display:none-ish; color:blue">Shown TWO</span><span style="display: inline">Shown THREE</span></div></body></html>`;
+	const { markdown } = htmlToMarkdown(html, "https://x.example/");
+	assert.doesNotMatch(markdown, /HIDDEN/);
+	assert.match(markdown, /Shown ONE/);
+	assert.match(markdown, /Shown TWO/);
+	assert.match(markdown, /Shown THREE/);
+});

@@ -450,7 +450,8 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
   bound it.
 - **Extraction:** `linkedom` + `@mozilla/readability` + `turndown`, falling back to the whole body
   (without navigation, headers, footers, forms) when Readability finds too little; images become
-  their alt text; links are made absolute. PDFs through `unpdf`. Images, audio, video and archives are
+  their alt text; links are made absolute. Content a reader cannot see (`hidden`, `aria-hidden`,
+  inline `display:none` or `visibility:hidden`) is dropped; stylesheet rules are not evaluated. PDFs through `unpdf`. Images, audio, video and archives are
   refused with their type.
 - **Answers are data:** the answer model gets the question first and the page between `<page>`
   delimiters it cannot close, with no tools. Every result is labelled web data, and mypi's own notes
