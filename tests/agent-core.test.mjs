@@ -359,6 +359,27 @@ test("a message sent while the run is ending continues the child after its repor
 	assert.deepEqual(h.sessions[1].prompts, ["one more thing"]);
 });
 
+test("a stop while the run is ending is not undone by a message sent then; the message goes with the next continuation", async () => {
+	const h = harness();
+	h.agents.start(h.record("a1"));
+	await settle();
+	const session = h.sessions[0];
+	let open;
+	session.disposeGate = new Promise((resolve) => (open = resolve));
+	session.finish("first");
+	await settle();
+	assert.equal(h.agents.send("a1", "one more thing", false), "steered");
+	const stopped = h.agents.stop("a1", "user");
+	open();
+	assert.equal(await stopped, "done");
+	await settle();
+	assert.equal(h.agents.get("a1").status, "done", "the stop holds");
+	assert.equal(h.sessions.length, 1);
+	assert.equal(h.agents.send("a1", "and this", false), "continued");
+	await settle();
+	assert.deepEqual(h.sessions[1].prompts, ["one more thing\n\nand this"]);
+});
+
 test("an unknown id is an error naming task_list", () => {
 	const h = harness();
 	assert.throws(() => h.agents.send("a9", "x", false), /No task a9\. task_list/);

@@ -457,8 +457,9 @@ export class Agents {
 			} catch {}
 		}
 		live.resolve(outcome.status);
-		// A message sent while a run was ending continues the child. Not after a stop, and not after a
-		// failed start, so a child that cannot start is not retried in a loop.
-		if (live.inbox.length && !this.closed && (outcome.status === "done" || (outcome.status === "failed" && opened))) this.launch(live);
+		// A message sent while a run was ending continues the child. Not after a stop (even one that came
+		// after the final answer, which still reports done), and not after a failed start, so a child that
+		// cannot start is not retried in a loop. A message left here goes with the next continuation.
+		if (live.inbox.length && !this.closed && !by && (outcome.status === "done" || (outcome.status === "failed" && opened))) this.launch(live);
 	}
 }
