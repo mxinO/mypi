@@ -19,6 +19,9 @@ import {
 	type Goal,
 	GOAL_MESSAGE_KIND as MESSAGE_KIND,
 	GOAL_TOOL as TOOL,
+	GOAL_CREATE_TOOL as CREATE_TOOL,
+	CREATE_DESCRIPTION,
+	OBJECTIVE_DESCRIPTION,
 	type GoalStatus,
 	goalTexts,
 	type LapCounters,
@@ -36,6 +39,10 @@ const LAP_RUNS = process.env.MYPI_GOAL_LAP_RUNS === "1";
 const START_MS = 10_000;
 /** How soon after an aborted run a command's own event shows the abort was the command's, not Esc. */
 const COMMAND_ABORT_MS = 2000;
+
+const CreateParams = Type.Object({
+	objective: Type.String({ description: OBJECTIVE_DESCRIPTION }),
+});
 
 const UpdateParams = Type.Object({
 	status: StringEnum(["complete", "blocked", "paused"] as const, { description: "complete, blocked or paused." }),
@@ -107,7 +114,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	// tool restore turns off a tool that an older version's goal switched off. Both run before any request.
 	const tool = () => {
 		const active = pi.getActiveTools();
-		if (!active.includes(TOOL)) pi.setActiveTools([...active, TOOL]);
+		const missing = [CREATE_TOOL, TOOL].filter((name) => !active.includes(name));
+		if (missing.length) pi.setActiveTools([...active, ...missing]);
 	};
 	const resetCounters = () => {
 		counters.failed = 0;
@@ -196,6 +204,30 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 						save(undefined);
 						return;
 				}
+			},
+		});
+
+		// The model sets a goal only when the user asks (as Codex's create_goal). It is called during a
+		// run, so the goal arrives as the hidden steer /goal sends mid-run; the user is told it was set.
+		pi.registerTool({
+			name: CREATE_TOOL,
+			label: "Goal create",
+			description: CREATE_DESCRIPTION,
+			parameters: CreateParams,
+			async execute(_toolCallId, params) {
+				const objective = params.objective.trim();
+				if (!objective) throw new Error(goalTexts.emptyObjective);
+				if (goal?.status === "active") throw new Error(goalTexts.exists(goal.objective));
+				const now = Date.now();
+				const next: Goal = { goalId: randomUUID(), objective, status: "active", laps: 0, updatedAt: now, since: now };
+				resetCounters();
+				save(next);
+				announcedGoalId = next.goalId;
+				pi.sendMessage(message(next, goalTexts.first(next.objective), false), { deliverAs: "steer" });
+				if (ctx && ctx.mode !== "print" && ctx.mode !== "json") {
+					ctx.ui.notify(`The model set a goal at your request; /goal pause or /goal clear stops it.\n${objective}`, "info");
+				}
+				return { content: [{ type: "text" as const, text: goalTexts.created }], details: {} };
 			},
 		});
 

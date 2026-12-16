@@ -8,13 +8,18 @@ export const MAX_FAILED_LAPS = 3;
 /** This many laps in a row with no tool call and no goal update end the goal as blocked. */
 export const MAX_IDLE_LAPS = 3;
 
-// The model-facing text. Reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with the
+// The model-facing text. Reviewed by Claude Sonnet, Claude Fable, GPT and Gemini (goal_create too); change it with the
 // same care.
 export const GOAL_TOOL = "goal_update";
+export const GOAL_CREATE_TOOL = "goal_create";
 /** Goal messages to the model (the state entries are GOAL_KIND). */
 export const GOAL_MESSAGE_KIND = "mypi-goal-message";
 
-export const UPDATE_DESCRIPTION = `Update the active goal, which only the user's /goal command sets; this tool cannot create one. Call it only while a goal is active, as shown by the harness's messages starting "[Goal set by the user]" or "[Goal, lap"; not for a goal the user only mentions, nor once a later message says the goal ended or a call has reported no active goal, until a new goal is set. Set "complete" only when every requirement is achieved and verified against the current state after your last change (files, command output, tests), not from memory or intent; weak or indirect evidence is not verification. Set "blocked" when a blocker only the user or an outside change can clear stops all progress: at once if every remaining step needs input, permission or a decision only the user can give, otherwise after three goal turns of trying alternatives; not because the work is hard, slow or uncertain. Set "paused" only when the user has explicitly asked to pause or stop the goal, never on your own.`;
+export const CREATE_DESCRIPTION = `Set a goal: an objective the harness keeps you working toward across turns until you mark it complete or blocked with ${GOAL_TOOL}. Call it when the user explicitly asks you to set a goal (for example "set a goal to …", "make this your goal"), and only then: never on your own initiative, and not because a task is long, the user describes what they want, or the user says to keep going. Write the objective as the user states it, complete and in their terms, including what counts as done if they said; do not narrow, reinterpret or add to it. If they ask for a goal without wording one, the objective is the task they have given you in this conversation, in their words and self-contained, with no reference like "this" or "the above"; if that task is unclear, ask them instead. Refused while a goal is active: tell the user, who can replace it with /goal.`;
+
+export const OBJECTIVE_DESCRIPTION = "The user's objective, as they state it, including what counts as done if they said; self-contained.";
+
+export const UPDATE_DESCRIPTION = `Update the active goal, which the user sets with /goal or you set with goal_create at their explicit request; this tool cannot create one. Call it only while a goal is active, as shown by a goal_create result "Goal set" or the harness's messages starting "[Goal set by the user]" or "[Goal, lap"; not for a goal the user only mentions, nor once a later message says the goal ended or a call has reported no active goal, until a new goal is set. Set "complete" only when every requirement is achieved and verified against the current state after your last change (files, command output, tests), not from memory or intent; weak or indirect evidence is not verification. Set "blocked" when a blocker only the user or an outside change can clear stops all progress: at once if every remaining step needs input, permission or a decision only the user can give, otherwise after three goal turns of trying alternatives; not because the work is hard, slow or uncertain. Set "paused" only when the user has explicitly asked to pause or stop the goal, never on your own.`;
 
 export const SUMMARY_DESCRIPTION =
 	"For complete: what was done and how you verified it. For blocked: the blocker and the input or change needed. For paused: the user's request.";
@@ -38,6 +43,10 @@ export const goalTexts = {
 	paused: "[The user paused the goal. Do no more work toward it unless the user asks.]",
 	cleared: "[The user cleared the goal. Do no more work toward it unless the user asks.]",
 	noGoal: "There is no active goal; nothing was updated.",
+	exists: (objective: string) =>
+		`A goal is already active, so nothing was set. The active goal stays in force; keep working toward it:\n\n${tagged(objective)}\n\nIf the user asked for a different goal, tell them they can replace it with /goal; do not end the active goal to make room.`,
+	emptyObjective: "The objective is empty; nothing was set. Call again with the user's objective.",
+	created: `Goal set. Work toward it until it is achieved; report the outcome with ${GOAL_TOOL}.`,
 	changed: "The goal changed, so nothing was updated. Continue with the new goal.",
 	marked: (status: GoalStatus) =>
 		status === "complete"

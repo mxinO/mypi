@@ -52,7 +52,7 @@ test("goal_update is offered in every request, goal or not, and refuses without 
 
 	assert.equal(model.requests.length, 5);
 	const tools = model.requests.map(toolNames);
-	assert.ok(tools[0].includes("goal_update"));
+	assert.ok(tools[0].includes("goal_update") && tools[0].includes("goal_create"));
 	for (const each of tools) assert.deepEqual(each, tools[0], "the tool list never changed");
 	assert.deepEqual(
 		model.requests.map((request) => JSON.stringify(request.tools)),
@@ -179,4 +179,48 @@ test("with MYPI_GOAL_LAP_RUNS=1 an aborted run starts no lap", async () => {
 	await new Promise((done) => setTimeout(done, 2_000));
 	assert.equal(model.requests.length, 1, "no lap after the abort");
 	assert.equal(pi.events.filter((event) => event.type === "agent_settled").length, 1);
+});
+
+// Codex's create_goal: the model sets a goal when the user asks it to. Without this, "set a clear goal"
+// in a message did nothing the harness would keep, and only /goal could start one.
+test("goal_create sets the goal the user asked for, which the loop then keeps; a second is refused", async () => {
+	const model = await fakeModel([
+		() => ({ tool: "goal_create", args: { objective: "  make parity verified; done when the tests pass  " } }),
+		// The next step carries the goal as a hidden steer; a second goal is refused while it is active.
+		() => ({ tool: "goal_create", args: { objective: "something else" } }),
+		() => ({ text: "working on it" }),
+		// The loop's next lap: the goal is still active, so it continues; complete it.
+		() => ({ tool: "goal_update", args: { status: "complete", summary: "tests pass" } }),
+		() => ({ text: "done" }),
+	]);
+	const agent = makeAgentDir();
+	model.install(agent);
+	const pi = startMypi({ agent });
+	cleanups.push(model.close, () => agent.cleanup(), () => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+
+	const first = pi.events.length;
+	await pi.prompt("set a goal: make parity verified, done when the tests pass", 60_000);
+	// The loop's lap runs on after the prompt's first settle point; wait for it to finish.
+	const deadline = Date.now() + 30_000;
+	while (model.requests.length < 5 && Date.now() < deadline) await new Promise((done) => setTimeout(done, 50));
+	await new Promise((done) => setTimeout(done, 1_000));
+	const calls = toolCalls(pi.events.slice(first));
+	assert.deepEqual(calls.map((call) => [call.name, call.isError]), [["goal_create", false], ["goal_create", true], ["goal_update", false]]);
+	assert.equal(lastToolResult(model.requests[1]), goalTexts.created);
+	assert.equal(lastToolResult(model.requests[2]), goalTexts.exists("make parity verified; done when the tests pass"));
+	const steered = model.requests[2].messages.map((message) => typeof message.content === "string" ? message.content : (message.content ?? []).map((part) => part.text ?? "").join(""));
+	assert.ok(steered.some((text) => text.startsWith("[Goal set by the user]") && text.includes("make parity verified")), "the goal reached the model");
+	assert.ok(model.requests[3].messages.some((message) => JSON.stringify(message.content).includes("[Goal, lap 1")), "the loop kept it going");
+
+	const sessions = join(agent.root, "sessions");
+	const goals = readdirSync(sessions, { recursive: true })
+		.filter((name) => String(name).endsWith(".jsonl"))
+		.flatMap((name) => readFileSync(join(sessions, String(name)), "utf8").trim().split("\n").map((line) => JSON.parse(line)))
+		.filter((entry) => entry.type === "custom" && entry.customType === GOAL_KIND).map((entry) => entry.data);
+	assert.equal(goals[0]?.objective, "make parity verified; done when the tests pass");
+	assert.equal(goals[0]?.status, "active");
+	assert.equal(goals.at(-1)?.status, "complete");
+	const shown = pi.events.filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
+	assert.ok(shown.some((text) => text.startsWith("The model set a goal at your request")), shown.join("\n"));
 });

@@ -18,6 +18,7 @@ const ACTIVE_TOOLS = [
 	// extensions/todo.ts
 	"todo_write",
 	// extensions/goal.ts: on even without a goal, so the tool list never changes (prompt cache)
+	"goal_create",
 	"goal_update",
 ];
 const INACTIVE_TOOLS = [
