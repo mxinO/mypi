@@ -28,6 +28,10 @@ import { scheduleTexts } from "./schedule-core.ts";
 
 /** The custom entry type of background command records (notifications use KIND, like subagents'). */
 const SHELL_KIND = "mypi-shell";
+// Task notifications (a subagent's report, a command's end, a stall) are for the model, like a tool
+// result: they reach its context and can start its run, but are not shown in the conversation --
+// as Claude Code and Codex do. The model's reply is what the user reads.
+const NOTE_SHOWN = false;
 // A notification not seen in the transcript is re-sent after each run; past this many tries it is
 // still re-sent but no longer starts a run by itself.
 const MAX_WAKES = 3;
@@ -74,7 +78,7 @@ export default function (pi: ExtensionAPI) {
 	const quiet = new Set<string>();
 
 	const send = (note: Note, triggerTurn: boolean, details: object = {}) =>
-		pi.sendMessage({ customType: KIND, content: note.text, display: true, details: { key: note.key, ...details } }, { deliverAs: "followUp", triggerTurn });
+		pi.sendMessage({ customType: KIND, content: note.text, display: NOTE_SHOWN, details: { key: note.key, ...details } }, { deliverAs: "followUp", triggerTurn });
 
 	const hub: Hub = {
 		owner: "",
@@ -92,7 +96,7 @@ export default function (pi: ExtensionAPI) {
 			// A stall note is not the end: it must not use up the stop's entry.
 			if (!note.key.includes(":stall:") && quiet.delete(note.key.split(":")[0] ?? "")) {
 				pending.set(note.key, { note, tries: MAX_WAKES });
-				pi.sendMessage({ customType: KIND, content: note.text, display: true, details: { key: note.key } }, { deliverAs: "nextTurn" });
+				pi.sendMessage({ customType: KIND, content: note.text, display: NOTE_SHOWN, details: { key: note.key } }, { deliverAs: "nextTurn" });
 				return;
 			}
 			pending.set(note.key, { note, tries: 0 });
@@ -152,7 +156,7 @@ export default function (pi: ExtensionAPI) {
 		// Shown with the user's next message; confirmed (and the tasks marked reported) when seen.
 		const later = (key: string, text: string, ids: string[]) => {
 			pending.set(key, { note: { key, text }, tries: MAX_WAKES, details: { ids } });
-			pi.sendMessage({ customType: KIND, content: text, display: true, details: { key, ids } }, { deliverAs: "nextTurn" });
+			pi.sendMessage({ customType: KIND, content: text, display: NOTE_SHOWN, details: { key, ids } }, { deliverAs: "nextTurn" });
 		};
 		const stopped = toReport.filter((record) => record.restartNotice);
 		for (const [prefix, restart] of [
@@ -229,7 +233,7 @@ export default function (pi: ExtensionAPI) {
 	// their notifications as messages. Commands left running (say, a server) are named to the model once,
 	// so it can stop what it no longer needs. Pi gives this wait no abort signal: a signal stops the tasks.
 	const named = new Set<string>();
-	const entry = (note: Note) => ({ type: "custom_message" as const, customType: KIND, content: note.text, display: true, details: { key: note.key } });
+	const entry = (note: Note) => ({ type: "custom_message" as const, customType: KIND, content: note.text, display: NOTE_SHOWN, details: { key: note.key } });
 	pi.on("agent_before_settle", async (event, ctx) => {
 		if (!oneShot) return;
 		// A child run its parent stopped or interrupted settles at once.
