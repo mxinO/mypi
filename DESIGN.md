@@ -47,7 +47,7 @@ subagent plugin (replaced by mypi's own `todo_write` and `agent`, see below), an
 pi-background-tasks (~1k of guidance and four tools, replaced by `bash`'s `run_in_background`), and
 pi-web-access's three tools (~0.6k, replaced by mypi's `web_search` and `web_fetch`, ~0.25k).
 The four subagent and task tools cost ~1.1k; the `bash` addition ~0.2k; interactive commands
-(`bash`'s `tty` and `task_send`) ~0.3k; `goal_update` ~0.35k, offered in every request so the tool list
+(`bash`'s `tty` and `task_send`) ~0.3k; `goal_update` ~0.35k and `goal_create` ~0.2k, offered in every request so the tool list
 never changes (see "Prompt cache"). The interactive TUI, or an RPC host that enables schedules, adds
 `schedule_create`, ~0.4k (not in the table, which is measured in RPC mode).
 
@@ -357,9 +357,9 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 
 | | Claude Code | Codex | mypi |
 |---|---|---|---|
-| Set, clear | `/goal <objective>`, `/goal clear` | `/goal`; `create_goal` when the user asks | `/goal <objective>` (`/goal set …` for one starting with a lowercase `set` or `pause`), `/goal clear` |
+| Set, clear | `/goal <objective>`, `/goal clear` | `/goal`; `create_goal` when the user asks | `/goal <objective>` (`/goal set …` for one starting with a lowercase `set` or `pause`), `/goal clear`; `goal_create` when the user asks |
 | Pause, resume | no | the user; the model only at the user's request | `/goal pause [reason]`, `/goal resume`; the model only at the user's explicit request |
-| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `goal_update` (complete, blocked, paused), always offered; refused without an active goal |
+| Model tool | none | `get_goal`, `create_goal`, `update_goal` | `goal_create` (refused while a goal is active), `goal_update` (complete, blocked, paused; refused without an active goal); both always offered |
 | Stuck | ? | the model marks `blocked` after 3 turns of one blocker | the same, plus 3 idle or 3 failed laps end it `blocked` |
 | Budget | no | optional token budget | none (`/goal` shows laps) |
 
@@ -380,6 +380,7 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   unless the run was aborted, or another run (a schedule that came due, the host's prompt) started
   first, which carries the goal on at its own end. Between laps the host's own prompt can start a turn instead of
   queueing.
+- **The model sets a goal** with `goal_create` only when the user asks it to, as Codex's `create_goal`: "set a clear goal" in a message otherwise set nothing the loop would keep. It is called mid-run, so the goal arrives as the same hidden steer `/goal` sends mid-run, and the user is told (a notification naming `/goal pause` and `/goal clear`). Refused while a goal is active: replacing one stays the user's `/goal`.
 - **Setting a goal** starts a turn when idle in the TUI, print and JSON mode (print and JSON wait for
   the whole goal); in RPC the client starts it. Mid-run the goal arrives as a hidden steer. In RPC
   and after a restart the goal is restated, hidden, when the next run starts.
@@ -390,7 +391,7 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   told it to work until the goal is achieved.
 - **Esc** pauses the goal in the TUI. In RPC, print and JSON an abort leaves it active (an RPC
   host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart).
-- **The tool is always on**, goal or not, and refuses a call without an active goal. Switching it
+- **The tools are always on**, goal or not; `goal_update` refuses a call without an active goal. Switching it
   on and off with the goal changed the tool list at the head of the request, which costs a
   prompt-cache miss for the whole conversation on most models (see "Prompt cache"); ~0.35k of
   cached tokens per request is cheaper. A session saved by an older version, where a goal switched

@@ -183,7 +183,7 @@ test("a subagent has mypi's guards and output file, and waits for its background
 
 	const [first] = seen.child;
 	const names = first.tools.map((tool) => tool.function?.name ?? tool.name);
-	for (const absent of ["agent", "agent_send", "goal_update"]) assert.ok(!names.includes(absent), `${absent} in ${names}`);
+	for (const absent of ["agent", "agent_send", "goal_update", "goal_create"]) assert.ok(!names.includes(absent), `${absent} in ${names}`);
 	for (const present of ["task_stop", "task_list", "task_send"]) assert.ok(names.includes(present), `${present} not in ${names}`);
 	const long = lastToolResult(seen.child[1]);
 	const saved = /\n5000\n\n\[Lines 1001-4000 of 5000 omitted above\. Full output: (\S+\/bash-[0-9a-f]{16}\.log)\]$/.exec(long)?.[1];
