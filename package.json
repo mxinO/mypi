@@ -13,7 +13,7 @@
     "pi": "1.10.0"
   },
   "scripts": {
-    "test": "node --test tests/manifest.test.mjs tests/command-guard.test.mjs tests/context.test.mjs tests/nested-context.test.mjs tests/nested-context-pi.test.mjs tests/file-guard.test.mjs tests/shell-snapshot.test.mjs tests/guards-pi.test.mjs tests/agent-helpers.test.mjs tests/agent-core.test.mjs tests/shell-core.test.mjs tests/tty-core.test.mjs tests/tty.test.mjs tests/tty-pi.test.mjs tests/goal-core.test.mjs tests/goal-pi.test.mjs tests/compaction.test.mjs tests/compaction-pi.test.mjs tests/schedule-core.test.mjs tests/schedule-pi.test.mjs tests/web-core.test.mjs tests/web-net.test.mjs tests/contract.test.mjs",
+    "test": "node --test tests/manifest.test.mjs tests/command-guard.test.mjs tests/context.test.mjs tests/nested-context.test.mjs tests/nested-context-pi.test.mjs tests/file-guard.test.mjs tests/shell-snapshot.test.mjs tests/guards-pi.test.mjs tests/agent-helpers.test.mjs tests/agent-core.test.mjs tests/shell-core.test.mjs tests/tty-core.test.mjs tests/tty.test.mjs tests/tty-pi.test.mjs tests/goal-core.test.mjs tests/goal-pi.test.mjs tests/compaction.test.mjs tests/compaction-pi.test.mjs tests/schedule-core.test.mjs tests/schedule-pi.test.mjs tests/web-core.test.mjs tests/web-net.test.mjs tests/tasks-pi.test.mjs tests/contract.test.mjs",
     "check": "node scripts/check.mjs",
     "test:live": "MYPI_LIVE=1 node --test --test-concurrency=1 tests/live.test.mjs",
     "test:pi": "node scripts/test-pi.mjs"
