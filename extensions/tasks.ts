@@ -117,10 +117,12 @@ export default function (pi: ExtensionAPI) {
 		changed: () => hub.changed(),
 	});
 	// Before the subagents' shutdown handler, which can take seconds: a command Pi killed on SIGTERM or
-	// SIGHUP is reported as stopped by the restart once this has run, and the goal times the shutdown.
+	// SIGHUP is reported as stopped by the restart once this has run, the goal times the shutdown, and
+	// no schedule fires while the slower handlers run.
 	pi.on("session_shutdown", () => {
 		shells.closing();
 		goals.shuttingDown();
+		schedules.closing();
 	});
 	const agents = registerSubagents(pi, hub);
 	const registerBash = shellTool(pi, shells, () => hub.owner);

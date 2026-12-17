@@ -472,3 +472,58 @@ test("under a goal, runs a recurring check-back starts count toward the idle lim
 	const notes = pi.events.filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
 	assert.ok(notes.some((text) => /Goal \(blocked.*no tool calls in 3 turns in a row/.test(text)), notes.join("\n"));
 });
+
+// In-process cases, on a stub Pi (tests/helpers/fake-pi.mjs): the moments a real Pi cannot be held in.
+import { fakePi } from "./helpers/fake-pi.mjs";
+// Imported once the helper resolves Pi's packages.
+const { registerSchedules, SCHEDULE_KIND, SCHEDULED_PROMPT_KIND } = await import("../extensions/schedule.ts");
+
+/** The schedules on a stub Pi, with a one-shot `s1` saved as due `inMs` from now. */
+async function stubbed(inMs) {
+	const now = Date.now();
+	const record = { id: "s1", owner: "session-1", cron: "* * * * *", recurring: false, prompt: "p", by: "user", zone: Intl.DateTimeFormat().resolvedOptions().timeZone, createdAt: now, next: now + inMs };
+	const stub = fakePi({ entries: [{ type: "message", message: { role: "user" } }, { type: "custom", customType: SCHEDULE_KIND, data: record }] });
+	const list = registerSchedules(stub.pi, { child: () => false });
+	await stub.emit("session_start", { reason: "startup" });
+	const fired = () => stub.sent.filter((each) => each.message.customType === SCHEDULED_PROMPT_KIND).length;
+	return { ...stub, list, fired };
+}
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+test("a schedule due during a manual compaction waits for it without spinning the timer, then goes out", async () => {
+	const stub = await stubbed(20);
+	stub.state.idle = false; // compacting: not idle, no run
+	let checks = 0;
+	const isIdle = stub.ctx.isIdle;
+	stub.ctx.isIdle = () => (checks++, isIdle());
+	await sleep(150);
+	assert.equal(stub.fired(), 0, "nothing is sent while compacting");
+	assert.ok(checks < 10, `the timer re-armed ${checks} times in 150 ms`);
+	stub.state.idle = true;
+	await stub.emit("session_compact_failed");
+	assert.equal(stub.fired(), 1, "the compaction's end sends it");
+	stub.list.closing();
+});
+
+test("no schedule fires once the session's shutdown has begun", async () => {
+	const stub = await stubbed(40);
+	stub.list.closing();
+	await sleep(120);
+	await stub.emit("session_compact_failed");
+	assert.equal(stub.fired(), 0);
+});
+
+test("a schedule made before the session has a message warns that a quit loses it", async () => {
+	const stub = fakePi();
+	registerSchedules(stub.pi, { child: () => false });
+	await stub.emit("session_start", { reason: "startup" });
+	await stub.command("schedule", "0 9 * * * check the build");
+	assert.deepEqual(
+		stub.notices.filter((each) => each.level === "warning"),
+		[{ text: "Pi saves this session with its first message: quitting before then loses schedule s1.", level: "warning" }],
+	);
+	stub.entries.push({ type: "message", message: { role: "user" } });
+	await stub.command("schedule", "0 10 * * * again");
+	assert.equal(stub.notices.filter((each) => each.level === "warning").length, 1, "not once it has one");
+	await stub.emit("session_shutdown");
+});

@@ -217,6 +217,7 @@ export const scheduleNotices = {
 	expired: (id: string) => `Schedule ${id} ended (30 days).`,
 	dropped: (id: string, last: boolean) => (last ? `Schedule ${id}'s last run was dropped by the interrupt; it has ended.` : `Schedule ${id}'s run was dropped by the interrupt; it was removed.`),
 	zone: (from: string, to: string) => `Schedules made in ${from} now follow this session's time zone, ${to}.`,
+	unsaved: (id: string) => `Pi saves this session with its first message: quitting before then loses schedule ${id}.`,
 };
 
 export interface ScheduleHooks {
