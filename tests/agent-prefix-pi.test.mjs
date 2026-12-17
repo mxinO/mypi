@@ -1,0 +1,222 @@
+// A subagent on its parent's model sends the parent's prefix (system message, tool list and, for a
+// fork, the history), so the provider's prompt cache covers it. Through Pi itself, driven by a
+// scripted model (tests/helpers/fake-model.mjs).
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { fakeModel, lastToolResult } from "./helpers/fake-model.mjs";
+import { makeAgentDir, REPO_DIR, startMypi } from "./helpers/probe.mjs";
+
+const cleanups = [];
+after(async () => {
+	for (const cleanup of cleanups.reverse()) await cleanup();
+});
+
+const until = async (check, what, ms = 30_000) => {
+	const deadline = Date.now() + ms;
+	while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.ok(check(), what);
+};
+const text = (message) => (typeof message?.content === "string" ? message.content : (message?.content ?? []).map((part) => part.text ?? "").join(""));
+const names = (request) => request.tools.map((tool) => tool.function?.name ?? tool.name);
+const said = (requests, line) => requests.some((request) => JSON.stringify(request.messages).includes(line));
+const SUMMARY = (request) => request.messages.some((message) => text(message).includes("context summarization"));
+
+/**
+ * A parent and its children, each following its own script. A request is a child's when one of its
+ * user messages contains that child's marker (its task); a summary request answers "SUMMARY".
+ */
+async function scripted(parent, children, { settings, models } = {}) {
+	const seen = { parent: [], summary: [] };
+	for (const marker of Object.keys(children)) seen[marker] = [];
+	const route = (request) => {
+		if (SUMMARY(request)) {
+			seen.summary.push(request);
+			return { text: "SUMMARY" };
+		}
+		const who = Object.keys(children).find((marker) => request.messages.some((message) => message.role === "user" && text(message).includes(marker))) ?? "parent";
+		seen[who].push(request);
+		return (who === "parent" ? parent : children[who])[seen[who].length - 1]?.() ?? { text: "ok" };
+	};
+	const model = await fakeModel(Array.from({ length: 40 }, () => route));
+	const agent = makeAgentDir();
+	model.install(agent);
+	cleanups.push(model.close, () => agent.cleanup());
+	if (models) {
+		const path = join(agent.agentDir, "models.json");
+		const json = JSON.parse(readFileSync(path, "utf8"));
+		models(json);
+		writeFileSync(path, JSON.stringify(json));
+	}
+	if (settings) {
+		const path = join(agent.agentDir, "settings.json");
+		writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...settings }));
+	}
+	return { agent, seen };
+}
+
+/** The parent's request that called the tool with `marker` in its arguments: the one before the call's result. */
+const issuing = (requests, marker) => {
+	const at = requests.findIndex((request) => request.messages.some((message) => JSON.stringify(message.tool_calls ?? []).includes(marker)));
+	assert.ok(at > 0, `no parent request carries the call with ${marker}`);
+	return requests[at - 1];
+};
+
+function samePrefix(child, parent, what) {
+	assert.equal(child.messages[0].role, "system", `${what}: no system head`);
+	assert.equal(JSON.stringify(child.messages[0]), JSON.stringify(parent.messages[0]), `${what}: the system message differs`);
+	assert.equal(JSON.stringify(child.tools), JSON.stringify(parent.tools), `${what}: the tools differ: ${names(child)} vs ${names(parent)}`);
+}
+
+test("a fork's first request starts with its parent's last request: system message, tools and history", async () => {
+	const { agent, seen } = await scripted(
+		[
+			() => ({ tool: "bash", args: { command: "echo hi" } }),
+			() => ({ tool: "agent", args: { description: "forked", prompt: "CHILD-FORK: do it.", fork: true } }),
+			() => ({ text: "started" }),
+		],
+		{ "CHILD-FORK": [() => ({ text: "done it" })] },
+	);
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (forked) finished"), "the fork reported");
+	const parent = issuing(seen.parent, "CHILD-FORK");
+	const [child] = seen["CHILD-FORK"];
+	samePrefix(child, parent, "fork");
+	assert.equal(JSON.stringify(child.messages.slice(0, parent.messages.length)), JSON.stringify(parent.messages), "the history differs");
+	const first = text(child.messages[parent.messages.length]);
+	assert.match(first, /You are a subagent/);
+	assert.match(first, /You cannot use these declared tools: agent, agent_send, goal_create, goal_update; calls to them fail\./);
+	assert.ok(first.endsWith("CHILD-FORK: do it."), first);
+});
+
+/** A repository with one commit. */
+function repo(agent) {
+	const dir = join(agent.root, "repo");
+	mkdirSync(dir);
+	const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" }).trim();
+	git("init", "-q");
+	writeFileSync(join(dir, "file.txt"), "one\n");
+	git("add", ".");
+	git("commit", "-qm", "first");
+	return dir;
+}
+
+test("fresh, read-only and worktree children send their parent's system message and tools", async () => {
+	const { agent, seen } = await scripted(
+		[
+			() => ({ tool: "agent", args: { description: "fresh", prompt: "CHILD-FRESH: look." } }),
+			() => ({ tool: "agent", args: { description: "reader", prompt: "CHILD-RO: look.", read_only: true } }),
+			() => ({ tool: "agent", args: { description: "tree", prompt: "CHILD-WT: look.", isolation: "worktree" } }),
+			() => ({ text: "started" }),
+		],
+		{ "CHILD-FRESH": [() => ({ text: "looked" })], "CHILD-RO": [() => ({ text: "looked" })], "CHILD-WT": [() => ({ text: "looked" })] },
+	);
+	const pi = startMypi({ agent, cwd: repo(agent) });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => ["fresh", "reader", "tree"].every((label) => said(seen.parent, `(${label}) finished`)), "the children reported");
+	for (const marker of ["CHILD-FRESH", "CHILD-RO", "CHILD-WT"]) {
+		const [child] = seen[marker];
+		samePrefix(child, issuing(seen.parent, marker), marker);
+		assert.equal(child.messages.length, 2, `${marker}: ${child.messages.map((message) => message.role)}`);
+		const first = text(child.messages[1]);
+		assert.match(first, /^\[Note from the harness; where it differs from the system prompt, it takes precedence: You are a subagent/);
+		assert.ok(first.endsWith(`${marker}: look.`), first);
+	}
+	assert.match(text(seen["CHILD-RO"][0].messages[1]), /You are read-only.*You cannot use these declared tools: edit, write, agent, agent_send/);
+	assert.match(text(seen["CHILD-WT"][0].messages[1]), /You work in the git worktree /);
+});
+
+test("a child on another model sends its own system prompt and tools", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "other", prompt: "CHILD-OTHER: look.", model: "fake/other" } }), () => ({ text: "started" })],
+		{ "CHILD-OTHER": [() => ({ text: "looked" })] },
+		{
+			settings: { subagents: { models: ["fake/other"] } },
+			models: (json) => json.providers.fake.models.push({ id: "other", contextWindow: 100000, maxTokens: 1000 }),
+		},
+	);
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (other) finished"), "the child reported");
+	const [child] = seen["CHILD-OTHER"];
+	assert.equal(child.model, "other");
+	assert.match(text(child.messages[0]), /You are a subagent/);
+	assert.ok(!names(child).includes("agent"), names(child).join(","));
+	assert.equal(text(child.messages[1]), "CHILD-OTHER: look.");
+});
+
+test("a child's call to a declared tool it lacks fails, and the child carries on", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "nested", prompt: "CHILD-NEST: look." } }), () => ({ text: "started" })],
+		{ "CHILD-NEST": [() => ({ tool: "agent", args: { description: "deeper", prompt: "x" } }), () => ({ text: "carried on" })] },
+	);
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (nested) finished"), "the child reported");
+	assert.equal(seen["CHILD-NEST"].length, 2);
+	assert.ok(names(seen["CHILD-NEST"][0]).includes("agent"), "the child does not declare agent");
+	assert.equal(lastToolResult(seen["CHILD-NEST"][1]), "Tool agent not found");
+	assert.ok(said(seen.parent, "carried on"), "the report");
+});
+
+test("a continued child, reopened from its session, sends the same prefix", async () => {
+	const { agent, seen } = await scripted(
+		[
+			() => ({ tool: "agent", args: { description: "again", prompt: "CHILD-AGAIN: look." } }),
+			() => ({ text: "started" }),
+			// The report's run.
+			() => ({ text: "noted" }),
+			() => ({ tool: "agent_send", args: { id: "a1", message: "Once more." } }),
+			() => ({ text: "sent" }),
+		],
+		{ "CHILD-AGAIN": [() => ({ text: "looked" }), () => ({ text: "looked again" })] },
+	);
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (again) finished"), "the first run reported");
+	await pi.prompt("continue it", 60_000);
+	await until(() => seen["CHILD-AGAIN"].length >= 2, "the continued child ran");
+	const [first, second] = seen["CHILD-AGAIN"];
+	samePrefix(second, first, "continued");
+	samePrefix(first, issuing(seen.parent, "CHILD-AGAIN"), "first");
+	assert.equal(JSON.stringify(second.messages.slice(0, first.messages.length)), JSON.stringify(first.messages), "the history differs");
+});
+
+test("a fork whose seed is over the compaction threshold compacts and sends its own head", async () => {
+	const { agent, seen } = await scripted(
+		[
+			() => ({ tool: "bash", args: { command: "seq 100000 106000" } }),
+			() => ({ tool: "agent", args: { description: "big", prompt: "CHILD-BIG: do it.", fork: true } }),
+			() => ({ text: "started" }),
+		],
+		{ "CHILD-BIG": [() => ({ text: "done it" })] },
+		{
+			// A window the command's output fills (Pi estimates from text: no usage from this model).
+			settings: { compaction: { reserveTokens: 4000, keepRecentTokens: 1 } },
+			models: (json) => (json.providers.fake.models[0].contextWindow = 10000),
+		},
+	);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "parent-no-compact.ts")] });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (big) finished"), "the fork reported");
+	const [child] = seen["CHILD-BIG"];
+	assert.ok(seen.summary.length && text(child.messages[1]).includes("compacted"), "the fork compacted before its first request");
+	assert.equal(child.messages[0].role, "system");
+	assert.match(text(child.messages[0]), /You are a subagent/);
+	assert.ok(!names(child).includes("agent"), names(child).join(","));
+});

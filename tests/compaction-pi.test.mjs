@@ -129,7 +129,9 @@ test("a background end queued during a run that compacts reaches the model once"
 
 test("a continued subagent that compacts during its run still reports its answer", async () => {
 	const isSummary = (request) => request.messages.some((each) => text(each).includes("context summarization"));
-	const isChild = (request) => text(request.messages[0] ?? {}).includes("You are a subagent:");
+	// Its first message names its task; after its compaction its own system prompt holds its note.
+	const isChild = (request) =>
+		text(request.messages[0] ?? {}).includes("You are a subagent:") || request.messages.some((each) => each.role === "user" && text(each).includes("CHILD-TASK"));
 	const scripts = {
 		parent: [
 			() => ({ tool: "agent", args: { description: "child", prompt: "CHILD-TASK: say hello." } }),

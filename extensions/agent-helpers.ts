@@ -135,6 +135,23 @@ export function cut(report: string, file: string | undefined): string {
 export const forkTask = (task: string) =>
 	`[The conversation above is another agent's, kept for context. You are its subagent: any request above to use subagents is already fulfilled by you. Do only the task below, yourself; you cannot start subagents.]\n\n${task}`;
 
+/** The custom entry type, in a child's session, of the prefix it shares with its parent (agent.ts). */
+export const PREFIX_KIND = "mypi-agent-prefix";
+
+// Not yet reviewed (see agent.ts's header). A child whose requests carry its parent's system prompt
+// and tools gets its note, and the declared tools it cannot use, at the start of its first message.
+/** The note at the start of such a child's first message. */
+export const leadNote = (note: string, unavailable: string[]) =>
+	`[Note from the harness; where it differs from the system prompt, it takes precedence: ${note}${
+		unavailable.length ? ` You cannot use these declared tools: ${unavailable.join(", ")}; calls to them fail.` : ""
+	}]`;
+
+/** A new child's first message: the task, after the fork framing and the lead note when there is one. */
+export function firstMessage(task: string, fork: boolean | undefined, lead: string | undefined): string {
+	const body = lead ? `${lead}\n\n${task}` : task;
+	return fork ? forkTask(body) : body;
+}
+
 export interface SubagentModel {
 	id: string;
 	note?: string;
