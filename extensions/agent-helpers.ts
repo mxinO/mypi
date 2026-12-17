@@ -148,6 +148,9 @@ export const PREFIX_KIND = "mypi-agent-prefix";
 // use, at the start of its first message.
 const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
+/** How that note starts: a first message without it never carried the note (agent.ts's `pinPrefix`). */
+export const LEAD_START = "[Harness note.";
+
 /**
  * The note leading such a child's first message. `note` is its subagent note; for a fork, without the
  * fork sentence, which this note restates.

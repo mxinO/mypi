@@ -394,3 +394,37 @@ test("a child an extension moves to another model sends its own prompt", async (
 	assert.match(text(child.messages[0]), /You are powered by the model other/);
 	assert.ok(!names(child).includes("agent"), names(child).join(","));
 });
+
+for (const [kind, fork, args] of [
+	["fork", true, []],
+	["fresh child without a session file", false, ["--no-session"]],
+]) {
+	test(`a ${kind} stopped while starting and then continued sends its own prompt`, async () => {
+		const { agent, seen } = await scripted(
+			[
+				() => ({ tool: "agent", args: { description: "stopped", prompt: "CHILD-STOP: do it.", fork } }),
+				// Until the child's session start is held, after its session and prefix entry were made.
+				() => ({ tool: "bash", args: { command: `until [ -e "$MYPI_SLOW_MARK" ]; do sleep 0.1; done` } }),
+				() => ({ tool: "task_stop", args: { id: "a1" } }),
+				() => ({ text: "stopped it" }),
+				() => ({ tool: "agent_send", args: { id: "a1", message: "CHILD-STOP: carry on." } }),
+				() => ({ text: "sent" }),
+			],
+			{ "CHILD-STOP": [() => ({ text: "carried on" })] },
+		);
+		const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "slow-open.ts"), ...args], env: { MYPI_SLOW_MARK: join(agent.root, "held") } });
+		cleanups.push(() => pi.close());
+		await pi.request({ type: "get_state" }, 60_000);
+		await pi.prompt("go", 60_000);
+		// Past the hold.
+		await new Promise((resolve) => setTimeout(resolve, 3_500));
+		assert.equal(seen["CHILD-STOP"].length, 0, "the stopped child sent a request");
+		await pi.prompt("continue it", 60_000);
+		await until(() => seen["CHILD-STOP"].length >= 1, "the continued child ran");
+		const [child] = seen["CHILD-STOP"];
+		// Its first message never went out, so no harness note: its own prompt holds the note.
+		assert.ok(!said([child], "CHILD-STOP: do it."), "the task went out");
+		assert.match(text(child.messages[0]), /You are a subagent: another agent, not the user/);
+		assert.ok(!names(child).includes("agent"), names(child).join(","));
+	});
+}

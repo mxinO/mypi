@@ -32,7 +32,7 @@ import { contentText, declarationsEqual, getCurrentSystemMessage, getCurrentSyst
 import { Type } from "typebox";
 import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Session } from "./agent-core.ts";
 import { dateText } from "./context.ts";
-import { childWaits, cliPath, forkSeed, KIND, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
+import { childWaits, cliPath, forkSeed, KIND, LEAD_START, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
 
 // The tools a child does not get: it cannot start subagents. Its own background commands it can list,
 // type into and stop.
@@ -242,7 +242,8 @@ const isSystem = (message: any) => message?.role === "system";
 /**
  * Pins `prefix` at a child's first request: its marker, or `disabled` when the swap cannot hold. A fork
  * pins only a candidate after the seeded system messages, and nothing once a compaction has replaced
- * the seed. Every tool the child declares must be declared the same way by the parent's system
+ * the seed, and only a candidate followed by the first message that leads with the child's note. Every
+ * tool the child declares must be declared the same way by the parent's system
  * messages (the parent's tools it lacks are named in its first message; a call to one fails). Undefined
  * while there is no candidate yet.
  */
@@ -253,7 +254,10 @@ export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean): 
 	const parent = fork ? messages.slice(0, at).filter(isSystem) : prefix.replacement;
 	const declared = getCurrentTools(parent);
 	const covered = getCurrentTools(messages).every((tool) => declared.some((each) => each.name === tool.name && declarationsEqual(each, tool)));
-	const ok = covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
+	// A child stopped before its first prompt went out continues with another message: no note there.
+	const next = messages[at + 1];
+	const led = next?.role === "user" && contentText(next.content ?? "").startsWith(LEAD_START);
+	const ok = led && covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
 	return ok ? { ...prefix, marker: messages[at].timestamp } : { ...prefix, disabled: true };
 }
 
