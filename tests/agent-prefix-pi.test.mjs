@@ -336,7 +336,6 @@ test("a fresh child of a parent whose date is another day's sends its own prompt
 	const [child] = seen["CHILD-DATED"];
 	assert.doesNotMatch(text(child.messages[0]), /2001-01-01/);
 	assert.match(text(child.messages[0]), /You are a subagent/);
-	assert.equal(text(child.messages[1]), "CHILD-DATED: look.");
 });
 
 test("a direct MCP tool of the parent is named unavailable to the child, and fails there", async () => {
@@ -458,4 +457,74 @@ test("a child whose own handler changes its declarations is not given the parent
 	const [child] = seen["CHILD-FILTER"];
 	assert.ok(names(seen.parent[0]).includes("web_fetch"));
 	assert.ok(!names(child).includes("web_fetch"), `the child's filter is undone: ${names(child)}`);
+});
+
+/** A parent starting one fresh child whose requests the child-context fixture shapes by `mode`. */
+async function shaped(mode, marker, child, { parent, files } = {}) {
+	const { agent, seen } = await scripted(
+		parent ?? [() => ({ tool: "agent", args: { description: "shaped", prompt: `${marker}: look.` } }), () => ({ text: "started" })],
+		{ [marker]: child },
+	);
+	for (const [name, content] of Object.entries(files ?? {})) writeFileSync(join(agent.root, name), content);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "child-context.ts")], env: { MYPI_CHILD_CONTEXT: mode } });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (shaped) finished"), "the child reported");
+	return { pi, seen };
+}
+
+test("a child whose note a context edit removed after the pin sends its own prompt", async () => {
+	const { seen } = await shaped("edit", "CHILD-EDIT", [() => ({ tool: "bash", args: { command: "echo hi" } }), () => ({ text: "looked" })]);
+	const [first, second] = seen["CHILD-EDIT"];
+	samePrefix(first, issuing(seen.parent, "CHILD-EDIT"), "before the edit");
+	assert.ok(!said([second], "[Harness note."), "the edit kept the note");
+	assert.match(text(second.messages[0]), /You are a subagent: another agent, not the user/);
+});
+
+test("a child with a prefix entry from mypi v0.5.0 sends its own prompt", async () => {
+	const { pi, seen } = await shaped("old-entry", "CHILD-OLD", [() => ({ text: "looked" }), () => ({ text: "looked again" })], {
+		parent: [
+			() => ({ tool: "agent", args: { description: "shaped", prompt: "CHILD-OLD: look." } }),
+			() => ({ text: "started" }),
+			// The report's run.
+			() => ({ text: "noted" }),
+			() => ({ tool: "agent_send", args: { id: "a1", message: "Once more." } }),
+			() => ({ text: "sent" }),
+		],
+	});
+	await pi.prompt("continue it", 60_000);
+	await until(() => seen["CHILD-OLD"].length >= 2, "the continued child ran");
+	const [first, second] = seen["CHILD-OLD"];
+	samePrefix(first, issuing(seen.parent, "CHILD-OLD"), "before");
+	assert.match(text(second.messages[0]), /You are a subagent: another agent, not the user/);
+});
+
+test("a child whose AGENTS.md changed after its parent loaded it sends its own prompt", async () => {
+	const { seen } = await shaped("none", "CHILD-AGENTS", [() => ({ text: "looked" })], {
+		files: { "AGENTS.md": "Old rule: RULE-ONE.\n" },
+		parent: [
+			() => ({ tool: "bash", args: { command: "echo 'New rule: RULE-TWO.' > AGENTS.md" } }),
+			() => ({ tool: "agent", args: { description: "shaped", prompt: "CHILD-AGENTS: look." } }),
+			() => ({ text: "started" }),
+		],
+	});
+	const [child] = seen["CHILD-AGENTS"];
+	assert.match(text(issuing(seen.parent, "CHILD-AGENTS").messages[0]), /RULE-ONE/);
+	assert.match(text(child.messages[0]), /RULE-TWO/);
+	assert.doesNotMatch(text(child.messages[0]), /RULE-ONE/);
+});
+
+test("a child whose day is not its parent's sends its own prompt", async () => {
+	const { seen } = await shaped("date", "CHILD-DAY", [() => ({ text: "looked" })]);
+	const [child] = seen["CHILD-DAY"];
+	assert.match(text(child.messages[0]), /2001-01-01/);
+	assert.match(text(child.messages[0]), /You are a subagent: another agent, not the user/);
+});
+
+test("a child whose tools an extension narrowed as its run started does not declare them", async () => {
+	const { seen } = await shaped("narrow", "CHILD-NARROW", [() => ({ text: "looked" })]);
+	const [child] = seen["CHILD-NARROW"];
+	assert.ok(names(seen.parent[0]).includes("web_fetch"));
+	assert.ok(!names(child).includes("web_fetch"), `the narrowed tool is declared: ${names(child)}`);
 });

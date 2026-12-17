@@ -32,7 +32,6 @@ import {
 import { contentText, declarationsEqual, getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Session } from "./agent-core.ts";
-import { dateText } from "./context.ts";
 import { childWaits, cliPath, forkSeed, KIND, LEAD_START, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
 
 // The tools a child does not get: it cannot start subagents. Its own background commands it can list,
@@ -227,11 +226,18 @@ export function captureSystem(pi: ExtensionAPI, hub: Hub) {
  * `replacement`: nothing for a fork, whose seed already holds the parent's system messages; for a fresh
  * child, all the parent's system messages as its latest request carried them. So the child's requests
  * start like the parent's: the same prompt and tool declarations, and for a fork the same history.
+ *
+ * Every check only ever stops the sharing: an entry missing a field (one an older mypi wrote) is not
+ * pinned or swapped.
  */
 interface Prefix {
 	T0: number;
 	/** The parent's model: a child moved to another (by an extension) sends its own prefix. */
 	model?: string;
+	/** The note leading the child's first message: no swap once no user message carries it. */
+	note?: string;
+	/** The parent's declared tools the note names as unavailable. */
+	unavailable?: string[];
 	marker?: number;
 	/** The marked message as pinned: a request whose marked message differs (a handler folded or changed it) is not swapped. */
 	fingerprint?: string;
@@ -242,14 +248,32 @@ interface Prefix {
 
 const isSystem = (message: any) => message?.role === "system";
 const fingerprintOf = (message: any) => createHash("sha256").update(JSON.stringify(message)).digest("hex");
+const carries = (message: any, note: string) => message?.role === "user" && contentText(message.content ?? "").startsWith(note);
+// The prompt sections a child's own prompt may differ in from its parent's: its note, and the tool
+// list and rules of its narrower tools (declared as the parent's; the note names those it lacks).
+const OWN_SECTIONS = ["subagent", "tools", "rules"];
+
+/** Whether the child's prompt (`own`) is the parent's but for OWN_SECTIONS. */
+function sameSections(own: any, parent: any): boolean {
+	if (contentText(own?.content ?? "") !== contentText(parent?.content ?? "")) return false;
+	const names = new Set([...Object.keys(own?.sections ?? {}), ...Object.keys(parent?.sections ?? {})]);
+	return [...names].every((name) => OWN_SECTIONS.includes(name) || own?.sections?.[name] === parent?.sections?.[name]);
+}
 
 /**
- * Pins `prefix` at a child's first request: its marker, or `disabled` when the swap cannot hold. A fork
- * pins only a candidate after the seeded system messages, and nothing once a compaction has replaced
- * the seed, and only a candidate followed by the first message that leads with the child's note. Every
- * tool the child declares must be declared the same way by the parent's system
- * messages (the parent's tools it lacks are named in its first message; a call to one fails). Undefined
- * while there is no candidate yet.
+ * Pins `prefix` at a child's first request: its marker, or `disabled` when the swap cannot hold.
+ * - The entry names the model, note and unavailable tools, and the session holds the marked message
+ *   unchanged (a handler before the swap changing it would be undone).
+ * - The marked message is followed by the first message, which leads with the note (a child stopped
+ *   before its first prompt went out continues with another message).
+ * - The child's prompt is its parent's but for OWN_SECTIONS (a date, AGENTS.md or skills loaded
+ *   since, or another model, would be replaced).
+ * - Every tool the child declares is declared the same way by the parent's system messages, and every
+ *   parent tool not named unavailable is declared the same way by the child (a tool turned off as the
+ *   run started would be declared again without a word).
+ * - A fork pins only a candidate after the seeded system messages, and nothing once a compaction has
+ *   replaced the seed.
+ * Undefined while there is no candidate yet.
  */
 export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean, stored?: any): Prefix | undefined {
 	const at = messages.findIndex((message) => isSystem(message) && message.timestamp >= prefix.T0);
@@ -257,14 +281,22 @@ export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean, s
 	const fork = !prefix.replacement.length;
 	const parent = fork ? messages.slice(0, at).filter(isSystem) : prefix.replacement;
 	const declared = getCurrentTools(parent);
-	const covered = getCurrentTools(messages).every((tool) => declared.some((each) => each.name === tool.name && declarationsEqual(each, tool)));
-	// A child stopped before its first prompt went out continues with another message: no note there.
-	const next = messages[at + 1];
-	const led = next?.role === "user" && contentText(next.content ?? "").startsWith(LEAD_START);
-	// A handler before the swap changed it from what the session holds: what it changed would be undone.
+	const own = getCurrentTools(messages);
+	const same = (tool: any, list: any[]) => list.some((each) => each.name === tool.name && declarationsEqual(each, tool));
+	const tools =
+		own.every((tool) => same(tool, declared)) && declared.every((tool) => prefix.unavailable?.includes(tool.name) || same(tool, own));
 	const fingerprint = fingerprintOf(messages[at]);
-	const unchanged = !stored || fingerprintOf(stored) === fingerprint;
-	const ok = led && unchanged && covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
+	const ok =
+		prefix.model !== undefined &&
+		prefix.note !== undefined &&
+		prefix.unavailable !== undefined &&
+		stored !== undefined &&
+		fingerprintOf(stored) === fingerprint &&
+		carries(messages[at + 1], prefix.note) &&
+		sameSections(getCurrentSystemMessage(messages), getCurrentSystemMessage(parent)) &&
+		tools &&
+		parent.length > 0 &&
+		(!fork || (!compacted && at > 0 && isSystem(messages[0])));
 	return ok ? { ...prefix, marker: messages[at].timestamp, fingerprint } : { ...prefix, disabled: true };
 }
 
@@ -282,10 +314,13 @@ export function samePrompt(prompt: string, system: any[]): boolean {
 
 /** `messages` with the pinned initial system message replaced, or undefined when nothing changes. */
 export function swapPrefix(messages: any[], prefix: Prefix): any[] | undefined {
-	if (prefix.disabled || prefix.marker === undefined) return undefined;
+	const { marker, fingerprint, note } = prefix;
+	if (prefix.disabled || marker === undefined || fingerprint === undefined || note === undefined) return undefined;
 	// By timestamp alone: no two system messages of one session are expected to share a millisecond.
-	const at = messages.findIndex((message) => isSystem(message) && message.timestamp === prefix.marker);
-	if (at === -1 || (prefix.fingerprint !== undefined && fingerprintOf(messages[at]) !== prefix.fingerprint)) return undefined;
+	const at = messages.findIndex((message) => isSystem(message) && message.timestamp === marker);
+	if (at === -1 || fingerprintOf(messages[at]) !== fingerprint) return undefined;
+	// The note must still reach the model: an edit or pruning that took it away leaves the child's own prompt.
+	if (!messages.some((message) => carries(message, note))) return undefined;
 	const swapped = [...messages.slice(0, at), ...prefix.replacement, ...messages.slice(at + 1)];
 	return isSystem(swapped[0]) ? swapped : undefined;
 }
@@ -360,7 +395,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 								prefix = entry?.data ?? null;
 							}
 							if (!prefix || prefix.disabled) return undefined;
-							if (prefix.model && (childCtx.model ? `${childCtx.model.provider}/${childCtx.model.id}` : undefined) !== prefix.model) return undefined;
+							if (!prefix.model || (childCtx.model ? `${childCtx.model.provider}/${childCtx.model.id}` : undefined) !== prefix.model) return undefined;
 							if (prefix.marker === undefined) {
 								const compacted = (childCtx.sessionManager.buildContextEntries() as any[]).some((each) => each?.type === "compaction");
 								const candidate = event.messages.find((each: any) => isSystem(each) && each.timestamp >= prefix!.T0);
@@ -453,12 +488,12 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 			const declared = getCurrentTools(plan.replacement.length ? plan.replacement : (seeds.get(record.id) ?? []).filter(isSystem)).map((tool) => tool.name);
 			const own = session.getActiveToolNames();
 			if (declared.length && own.every((tool) => declared.includes(tool))) {
-				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), model: record.model, replacement: plan.replacement } satisfies Prefix);
 				// Outside the allowlist (Pi activates no direct `mcp__` tool for an allowlisted child), or in it
 				// but not registered here (the goal tools), except the MCP resource tools, which register when a
-				// server connects, after this.
+				// server connects, after this (if they are not declared by the first request, the pin fails).
 				const unavailable = declared.filter((tool) => !allowlist.includes(tool) || (!own.includes(tool) && !MCP_RESOURCE_TOOLS.includes(tool)));
 				lead = leadNote(record.fork, childNote({ ...record, fork: undefined }), unavailable);
+				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), model: record.model, note: lead, unavailable, replacement: plan.replacement } satisfies Prefix);
 			}
 		}
 		const file = sessionManager.getSessionFile();
@@ -606,11 +641,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				// A prompt forced by an extension replaces the system messages in the parent's requests, and
 				// codemode's "only" mode leaves declarations out of them; neither is shared.
 				const hidden = (pi.getSettings() as any).codemode?.mode === "only";
-				// A session keeps its first day's date (context.ts); a fresh child, with no history telling it
-				// the day changed, needs today's.
-				const date = getCurrentSystemMessage(hub.system ?? [])?.sections?.date;
-				const stale = !params.fork && typeof date === "string" && date !== `<date>\n${dateText()}\n</date>`;
-				if (hub.system?.length && !hidden && !stale && samePrompt(toolCtx.getSystemPrompt(), hub.system)) {
+				if (hub.system?.length && !hidden && samePrompt(toolCtx.getSystemPrompt(), hub.system)) {
 					plans.set(id, { model: own, replacement: params.fork ? [] : structuredClone(hub.system) });
 				}
 				agents.start({
