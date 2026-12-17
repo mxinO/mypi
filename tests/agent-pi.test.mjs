@@ -125,6 +125,20 @@ test("a stop while the subagent's prompt is still starting keeps it from running
 	assert.equal(seen.child.length, 0, "the stopped child sent a request");
 });
 
+test("without a configured list, a model the agent tool does not declare is ignored", async () => {
+	const { agent, seen } = await scripted(
+		"CHILD-MODEL",
+		[() => ({ tool: "agent", args: { description: "modelled", prompt: "CHILD-MODEL: answer.", model: "nowhere/none" } }), () => ({ text: "started" })],
+		[() => ({ text: "answered" })],
+	);
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (modelled) finished"), `no finished report: ${JSON.stringify(seen.parent.at(-1)?.messages.slice(-1))}`);
+	assert.equal(seen.child.length, 1);
+});
+
 /** A repository with one commit, and the path mypi gives the worktree of the session's subagent `id`. */
 function repo(agent) {
 	const dir = join(agent.root, "repo");

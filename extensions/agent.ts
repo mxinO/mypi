@@ -440,6 +440,8 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 			async execute(toolCallId, input, _signal, _onUpdate, toolCtx) {
 				const params = input as { description: string; prompt: string; fork?: boolean; read_only?: boolean; isolation?: "worktree"; model?: string; thinking?: string };
 				hub.ctx = toolCtx;
+				// Without a configured list the schema has no model: one sent anyway is ignored.
+				if (!models.length) params.model = undefined;
 				if (params.fork && (params.model || params.thinking)) throw new Error("model and thinking cannot be set with fork: a fork uses your own.");
 				const id = agents.nextId();
 				let worktree: ChildRecord["worktree"];
