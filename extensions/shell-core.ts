@@ -429,6 +429,8 @@ export class Shells {
 	private readonly live = new Map<string, Live>();
 	private readonly backend: ShellBackend;
 	private closed = false;
+	/** The highest id number seen, so a forgotten command's id is not given out again. */
+	private top = 0;
 	// Resolves when shutdown starts.
 	private shuttingDown: Promise<void>;
 	private close!: () => void;
@@ -450,7 +452,10 @@ export class Shells {
 				this.persist(record);
 			}
 			this.live.set(record.id, { record, readers: 0 });
+			this.top = Math.max(this.top, Number(record.id.slice(1)) || 0);
 		}
+		// A long session's saved commands are held to the same limit as new ones.
+		this.forget();
 		return records.filter((record) => record.restartNotice || record.undelivered);
 	}
 
@@ -466,8 +471,8 @@ export class Shells {
 	}
 
 	nextId(): string {
-		const used = [...this.live.keys()].map((id) => Number(id.slice(1)) || 0);
-		return `b${Math.max(0, ...used) + 1}`;
+		for (const id of this.live.keys()) this.top = Math.max(this.top, Number(id.slice(1)) || 0);
+		return `b${this.top + 1}`;
 	}
 
 	get(id: string): ShellRecord | undefined {

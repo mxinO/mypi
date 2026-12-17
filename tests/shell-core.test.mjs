@@ -169,6 +169,21 @@ test("a restart reports commands that were running, once, and ids continue", () 
 	assert.equal(h.shells.nextId(), "b3");
 });
 
+test("a restart keeps only the latest 100 finished commands, and ids still continue", () => {
+	const h = harness();
+	const saved = [];
+	for (let index = 1; index <= 20_000; index++) {
+		saved.push({ id: `b${index}`, label: "x", command: "x", status: "done", owner: "s1", file: `/f${index}`, exitCode: 0 });
+	}
+	saved[0] = { ...saved[0], status: "running" };
+	const toReport = h.shells.restore(saved);
+	assert.deepEqual(toReport.map((record) => record.id), ["b1"]);
+	const ids = h.shells.list().map((record) => record.id);
+	assert.equal(ids.length, 101, "the 100 newest, and the one whose report is owed");
+	assert.equal(ids.at(-1), "b20000");
+	assert.equal(h.shells.nextId(), "b20001");
+});
+
 test("shutdown stops running commands for a restart notice and refuses new ones", async () => {
 	const h = harness();
 	h.start("server");
