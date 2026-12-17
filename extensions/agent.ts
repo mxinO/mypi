@@ -142,6 +142,7 @@ function cliResourceOptions() {
 	const paths = (values?: string[]) => values?.map((value) => cliPath(value));
 	return {
 		flagValues: new Map([...args.unknownFlags, [CHILD_FLAG, true]]),
+		excludeTools: args.excludeTools ?? [],
 		loader: {
 			additionalExtensionPaths: paths(args.extensions),
 			additionalSkillPaths: paths(args.skills),
@@ -253,8 +254,11 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				extensionFactories: [
 					...BUILTINS,
 					(child: ExtensionAPI) => {
-						child.on("before_agent_start", (event) => {
+						child.on("before_agent_start", (event, childCtx) => {
 							event.systemPromptOptions.promptGuidelines.push(childNote(record));
+							// A stop during the prompt's preflight came before Pi had a run to abort; the run is active
+							// now, so this abort ends it before its first request.
+							if (childWaits.get(childCtx.sessionManager.getSessionId())?.aborted) childCtx.abort();
 						});
 					},
 				],
@@ -293,9 +297,11 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					sessionStartEvent: options.sessionStartEvent,
 					model: resolved.model,
 					thinkingLevel: (record.thinking as any) ?? resolved.thinkingLevel,
-					// The parent's active tools, so `--tools` and runtime narrowing carry over.
-					tools: record.tools,
-					excludeTools: TOOLS,
+					// The parent's active tools, so `--tools` and runtime narrowing carry over; a continued run
+					// also loses what the parent has turned off since. `--exclude-tools` also covers MCP tools,
+					// which the allowlist leaves out.
+					tools: record.tools.filter((tool) => pi.getActiveTools().includes(tool)),
+					excludeTools: [...TOOLS, ...cli.excludeTools],
 				})),
 				services,
 				diagnostics: services.diagnostics,
@@ -376,12 +382,20 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 		// A fork's starting conversation is needed until its session holds it.
 		if (memory.has(record.id) || (record.file && existsSync(record.file))) seeds.delete(record.id);
 		const tree = record.worktree;
-		if (!tree || !existsSync(tree.path)) return undefined;
-		const [status, head] = await Promise.all([git(tree.path, ["status", "--porcelain=v1", "-uall"]), git(tree.path, ["rev-parse", "HEAD"])]);
-		if (!status.trim() && head.trim() === tree.base) {
+		// A path this child did not create (its start found it taken) is not its to remove.
+		if (!tree?.created || !existsSync(tree.path)) return undefined;
+		const [status, head, branch] = await Promise.all([
+			git(tree.path, ["status", "--porcelain=v1", "-uall"]),
+			git(tree.path, ["rev-parse", "HEAD"]),
+			// The branch too: a detached HEAD at the base can leave commits on it.
+			git(tree.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${tree.branch}`]).catch(() => ""),
+		]);
+		if (!status.trim() && head.trim() === tree.base && branch.trim() === tree.base) {
 			try {
-				await gitLocked(tree.repo, ["worktree", "remove", "--force", tree.path]);
-				await gitLocked(tree.repo, ["branch", "-D", tree.branch]);
+				// Without --force, and only while the branch is still at the base: git refuses, and the tree is
+				// kept, if something changed it since the check.
+				await gitLocked(tree.repo, ["worktree", "remove", tree.path]);
+				await gitLocked(tree.repo, ["update-ref", "-d", `refs/heads/${tree.branch}`, tree.base]);
 				return undefined;
 			} catch {
 				// Kept and reported below (for example, a worktree with submodules).
@@ -426,6 +440,8 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 			async execute(toolCallId, input, _signal, _onUpdate, toolCtx) {
 				const params = input as { description: string; prompt: string; fork?: boolean; read_only?: boolean; isolation?: "worktree"; model?: string; thinking?: string };
 				hub.ctx = toolCtx;
+				// Without a configured list the schema has no model: one sent anyway is ignored.
+				if (!models.length) params.model = undefined;
 				if (params.fork && (params.model || params.thinking)) throw new Error("model and thinking cannot be set with fork: a fork uses your own.");
 				const id = agents.nextId();
 				let worktree: ChildRecord["worktree"];

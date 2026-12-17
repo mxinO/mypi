@@ -90,8 +90,11 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   the parent's CLI resource flags (`-e`, `--no-extensions`, `--no-mcp`, skills, system-prompt
   flags; read with Pi's own `parseArgs`), Pi's built-in MCP / codemode / tool_search extensions,
   the parent's project trust, model and thinking level, and the parent's active tools (so `--tools`
-  carries over) minus `agent` and `agent_send` (`excludeTools`, a hard registry filter: children
-  cannot start children), and minus `edit` and `write` when `read_only`. It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
+  carries over; a continued child also loses those the parent has turned off since) minus `agent`
+  and `agent_send` (`excludeTools`, a hard registry filter: children cannot start children; the
+  parent's `--exclude-tools` joins it, as the allowlist leaves out MCP tools), and minus `edit` and
+  `write` when `read_only`. A stop before the child's run exists (input handlers, auth) aborts it
+  from `before_agent_start`. It starts ~60 ms after the call and costs the parent a few MB; a separate `pi`
   costs ~150 MB and ~0.5 s. The runtime is disposed after every run, which runs `session_shutdown`,
   so the child's MCP servers and timers stop. A child has mypi's whole `bash`, background
   commands included, and `task_list`, `task_send` and `task_stop` for its own. Its run ends at its
@@ -122,7 +125,8 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   starting a run, so the interrupt holds. A `context` handler drops a duplicate when the original
   survives too. Print and JSON mode end when the run settles, so an `agent_before_settle` handler
   holds the run until the children report and hands the reports to the model; SIGINT, SIGTERM and
-  SIGHUP stop the children during that wait.
+  SIGHUP stop the children during that wait (SIGTERM and SIGHUP end it at once; Pi's shutdown waits
+  for the stops).
 - **Saved sessions.** A child's session is saved in `<parent session dir>/<parent id>.agents/`
   (Pi lists sessions one level deep, so they stay out of `/resume`), with the parent as
   `parentSession`; a parent without a session file keeps them in memory. The registry is saved as
@@ -134,8 +138,9 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   may not replay on another model family).
 - **Worktree** isolation adds `git worktree add -b mypi/agent-<session>-<id>` from HEAD under
   `<git common dir>/mypi-worktrees/`; the child works there and is told the path it replaces.
-  After each run a worktree whose HEAD is unchanged and whose status is empty is removed with its
-  branch; otherwise it is kept and named in the notification.
+  After each run a worktree whose HEAD and branch are unchanged and whose status is empty is removed
+  with its branch, without `--force` and only while the branch is still at its base; otherwise it is
+  kept and named in the notification. A path that was taken when the child started is left alone.
   Worktree commands run one at a time and retry on git lock errors.
 - **Usage**: each run's model usage is added to the parent's (`pi.appendUsage`, kind `subagent`).
 - Not included: named agent types, nested subagents. A child has no UI, so a plugin's
