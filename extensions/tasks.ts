@@ -76,6 +76,11 @@ export default function (pi: ExtensionAPI) {
 	// Stopped by `/tasks stop all`: the user stopped everything, so each end is shown with the next
 	// message rather than starting a run of its own.
 	const quiet = new Set<string>();
+	// A run is going: from agent_start to agent_settled.
+	let running = false;
+	// Notifications that came during a compaction outside a run, where one that starts a run would start
+	// it beside the compaction: sent when the compaction ends (or re-sent when the next run settles).
+	const held = new Set<string>();
 
 	const send = (note: Note, triggerTurn: boolean, details: object = {}) =>
 		pi.sendMessage({ customType: KIND, content: note.text, display: NOTE_SHOWN, details: { key: note.key, ...details } }, { deliverAs: "followUp", triggerTurn });
@@ -94,12 +99,19 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			// A stall note is not the end: it must not use up the stop's entry.
-			if (!note.key.includes(":stall:") && quiet.delete(note.key.split(":")[0] ?? "")) {
-				pending.set(note.key, { note, tries: MAX_WAKES });
-				pi.sendMessage({ customType: KIND, content: note.text, display: NOTE_SHOWN, details: { key: note.key } }, { deliverAs: "nextTurn" });
+			const id = note.key.split(":")[0] ?? "";
+			if (!note.key.includes(":stall:") && quiet.delete(id)) {
+				// Saved until seen, so a quit before the next message reports it on the next start.
+				(id.startsWith("b") ? shells : agents).keepUndelivered(id, note.text);
+				pending.set(note.key, { note, tries: MAX_WAKES, details: { ids: [id] } });
+				pi.sendMessage({ customType: KIND, content: note.text, display: NOTE_SHOWN, details: { key: note.key, ids: [id] } }, { deliverAs: "nextTurn" });
 				return;
 			}
 			pending.set(note.key, { note, tries: 0 });
+			if (hub.ctx && !hub.ctx.isIdle() && !running) {
+				held.add(note.key);
+				return;
+			}
 			send(note, true);
 		},
 		changed() {
@@ -204,7 +216,12 @@ export default function (pi: ExtensionAPI) {
 	// what was not seen. After Esc it is added without starting a run, so the interrupt holds.
 	// All but the last are added at once (when idle, Pi appends them without a run); the last starts at
 	// most one run, so several stranded notifications cost one run.
+	pi.on("agent_start", () => {
+		running = true;
+	});
 	pi.on("agent_settled", (event, ctx) => {
+		running = false;
+		held.clear();
 		const entries = [...pending.values()];
 		entries.forEach((entry, index) => {
 			entry.tries++;
@@ -214,6 +231,22 @@ export default function (pi: ExtensionAPI) {
 			if (added?.details?.key === entry.note.key) confirmed(added.details);
 		});
 	});
+	// Sends what a compaction held; Pi is still compacting while session_compact runs. All but the last
+	// are added at once, without a run, as above.
+	const sendHeld = () => {
+		const entries = [...held].map((key) => pending.get(key)).filter((entry) => entry !== undefined);
+		held.clear();
+		if (!hub.ctx || !hub.ctx.isIdle()) return;
+		const sessionManager = hub.ctx.sessionManager;
+		entries.forEach((entry, index) => {
+			const triggerTurn = index === entries.length - 1;
+			send(entry.note, triggerTurn, entry.details);
+			const added = triggerTurn ? undefined : appended(sessionManager, KIND);
+			if (added?.details?.key === entry.note.key) confirmed(added.details);
+		});
+	};
+	pi.on("session_compact", () => void setTimeout(sendHeld, 0));
+	pi.on("session_compact_failed", () => sendHeld());
 	// The note after a compaction. It reads goals when a compaction happens, after registration finishes.
 	// Compaction keeps Pi's queue, so notifications waiting in it are not sent again here.
 	registerCompactionNote(pi, () => ({

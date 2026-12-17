@@ -48,3 +48,57 @@ test("a task's end reaches the model and starts its run, but is not shown in the
 	assert.ok(notes.length > 0, "the notification is in the session");
 	assert.deepEqual(notes.map((entry) => entry.display), notes.map(() => false));
 });
+
+// In-process cases, on a stub Pi (tests/helpers/fake-pi.mjs): the moments a real Pi cannot be held in.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { fakePi } from "./helpers/fake-pi.mjs";
+
+const stubAgentDir = mkdtempSync(join(tmpdir(), "mypi-tasks-stub-"));
+process.env.PI_CODING_AGENT_DIR ??= stubAgentDir;
+cleanups.push(() => rmSync(stubAgentDir, { recursive: true, force: true }));
+// Imported once the helper resolves Pi's packages.
+const { default: tasks } = await import("../extensions/tasks.ts");
+
+async function tasksStub() {
+	const stub = fakePi({ entries: [{ type: "message", message: { role: "user" } }] });
+	tasks(stub.pi);
+	await stub.emit("session_start", { reason: "startup" });
+	cleanups.push(() => stub.emit("session_shutdown"));
+	const background = (command) =>
+		stub.tools.get("bash").execute("call", { command, run_in_background: true }, new AbortController().signal, () => {}, stub.ctx);
+	const notes = () => stub.sent.filter((each) => each.message.customType === KIND);
+	return { ...stub, background, notes };
+}
+const until = async (done, ms = 5000) => {
+	for (const end = Date.now() + ms; !done(); ) {
+		if (Date.now() > end) throw new Error("timed out");
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+};
+
+test("a task's end during a manual compaction waits for it, then starts its run", async () => {
+	const stub = await tasksStub();
+	await stub.background("sleep 0.2");
+	stub.state.idle = false; // compacting: not idle, no run
+	await new Promise((resolve) => setTimeout(resolve, 600));
+	assert.deepEqual(stub.notes(), [], "nothing that would start a run beside the compaction");
+	stub.state.idle = true;
+	await stub.emit("session_compact_failed");
+	assert.deepEqual(
+		stub.notes().map((each) => each.options),
+		[{ deliverAs: "followUp", triggerTurn: true }],
+	);
+});
+
+test("an end /tasks stop all holds for the next message is saved until seen, so a quit keeps it", async () => {
+	const stub = await tasksStub();
+	await stub.background("sleep 30");
+	await stub.command("tasks", "stop all");
+	const [note] = stub.notes();
+	assert.equal(note.options.deliverAs, "nextTurn");
+	const latest = () => stub.entries.filter((entry) => entry.customType === "mypi-shell" && entry.data.id === "b1").at(-1).data;
+	assert.equal(latest().undelivered, note.message.content, "saved, for a restart's report");
+	await stub.emit("message_end", { message: { role: "custom", customType: KIND, details: note.message.details } });
+	assert.equal(latest().undelivered, undefined, "cleared once it is in the transcript");
+});

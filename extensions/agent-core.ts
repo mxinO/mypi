@@ -152,6 +152,14 @@ export class Agents {
 		return records.filter((record) => record.restartNotice || record.undelivered);
 	}
 
+	/** Saves a notification sent to wait for the user's next message, until restartReported clears it. */
+	keepUndelivered(id: string, text: string) {
+		const record = this.live.get(id)?.record;
+		if (!record) return;
+		record.undelivered = text;
+		this.persist(record);
+	}
+
 	restartReported(ids: string[]) {
 		for (const id of ids) {
 			const record = this.live.get(id)?.record;

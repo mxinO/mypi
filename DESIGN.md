@@ -123,7 +123,9 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   transcript (`message_end`). After each parent run it is sent again: Esc and RPC's `clear_queue`
   drop queued messages, and one sent as a run ends can miss it. After Esc it is added without
   starting a run, so the interrupt holds. A `context` handler drops a duplicate when the original
-  survives too. Print and JSON mode end when the run settles, so an `agent_before_settle` handler
+  survives too. One that comes during a manual compaction waits for it to end (a run started then
+  would run beside it). One `/tasks stop all` holds for the next message is also saved on its
+  record until seen, so a quit before then reports it on the next start. Print and JSON mode end when the run settles, so an `agent_before_settle` handler
   holds the run until the children report and hands the reports to the model; SIGINT, SIGTERM and
   SIGHUP stop the children during that wait (SIGTERM and SIGHUP end it at once; Pi's shutdown waits
   for the stops).
