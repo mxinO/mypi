@@ -31,6 +31,7 @@ import {
 import { contentText, declarationsEqual, getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Session } from "./agent-core.ts";
+import { dateText } from "./context.ts";
 import { childWaits, cliPath, forkSeed, KIND, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
 
 // The tools a child does not get: it cannot start subagents. Its own background commands it can list,
@@ -580,7 +581,11 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				// A prompt forced by an extension replaces the system messages in the parent's requests, and
 				// codemode's "only" mode leaves declarations out of them; neither is shared.
 				const hidden = (pi.getSettings() as any).codemode?.mode === "only";
-				if (hub.system?.length && !hidden && samePrompt(toolCtx.getSystemPrompt(), hub.system)) {
+				// A session keeps its first day's date (context.ts); a fresh child, with no history telling it
+				// the day changed, needs today's.
+				const date = getCurrentSystemMessage(hub.system ?? [])?.sections?.date;
+				const stale = !params.fork && typeof date === "string" && date !== `<date>\n${dateText()}\n</date>`;
+				if (hub.system?.length && !hidden && !stale && samePrompt(toolCtx.getSystemPrompt(), hub.system)) {
 					plans.set(id, { model: own, replacement: params.fork ? [] : structuredClone(hub.system) });
 				}
 				agents.start({

@@ -319,3 +319,20 @@ test("a fresh child shares a parent prompt whose sections came in another order 
 	assert.ok(text(parent.messages[0]).endsWith("<addendum>\nLATE ADDENDUM\n</addendum>"), "the addendum is not last in the parent's prompt");
 	samePrefix(seen["CHILD-ORDER"][0], parent, "reordered sections");
 });
+
+test("a fresh child of a parent whose date is another day's sends its own prompt", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "dated", prompt: "CHILD-DATED: look." } }), () => ({ text: "started" })],
+		{ "CHILD-DATED": [() => ({ text: "looked" })] },
+	);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "stale-date.ts")] });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (dated) finished"), "the child reported");
+	assert.match(text(seen.parent[0].messages[0]), /2001-01-01/);
+	const [child] = seen["CHILD-DATED"];
+	assert.doesNotMatch(text(child.messages[0]), /2001-01-01/);
+	assert.match(text(child.messages[0]), /You are a subagent/);
+	assert.equal(text(child.messages[1]), "CHILD-DATED: look.");
+});
