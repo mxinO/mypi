@@ -67,6 +67,64 @@ test("a print-mode run waiting for a subagent ends on SIGTERM, through Pi's shut
 	assert.equal(pi.exitCode, 143, stderr.slice(-1000));
 });
 
+test("a subagent keeps the parent's --exclude-tools, and a continued one loses a tool the parent turned off", async () => {
+	const { agent, seen } = await scripted(
+		"CHILD-TOOLS",
+		[
+			() => ({ tool: "agent", args: { description: "tools", prompt: "CHILD-TOOLS: look." } }),
+			() => ({ text: "started" }),
+			// The report's run.
+			() => ({ text: "noted" }),
+			() => ({ tool: "agent_send", args: { id: "a1", message: "Once more." } }),
+		],
+		[() => ({ text: "looked" }), () => ({ text: "looked again" })],
+	);
+	const out = join(agent.root, "children.jsonl");
+	const pi = startMypi({
+		agent,
+		extraArgs: ["-e", fixture("tool-switch.ts"), "-e", fixture("record-child.ts"), "--exclude-tools", "mcp__fake__*"],
+		env: { MYPI_RECORD_OUT: out },
+	});
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (tools) finished") && ends(pi) >= 2, "the first run reported");
+	const [first] = readFileSync(out, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((entry) => entry.type === "bash");
+	assert.ok(first.tools.includes("read"), first.tools.join(","));
+	assert.ok(!first.tools.includes("mcp__fake__ping"), `the excluded tool is registered in the child: ${first.tools.join(",")}`);
+	assert.ok(names(seen.child[0]).includes("bash"), names(seen.child[0]).join(","));
+
+	// A command runs no agent turn: its response is the end of it.
+	await pi.request({ type: "prompt", message: "/drop-tool bash" });
+	await pi.prompt("continue it", 60_000);
+	await until(() => seen.child.length >= 2, "the continued child ran");
+	assert.ok(!names(seen.child[1]).includes("bash"), `the continued child still has bash: ${names(seen.child[1]).join(",")}`);
+	assert.ok(names(seen.child[1]).includes("read"), names(seen.child[1]).join(","));
+});
+
+test("a stop while the subagent's prompt is still starting keeps it from running", async () => {
+	const { agent, seen } = await scripted(
+		"CHILD-SLOW",
+		[
+			() => ({ tool: "agent", args: { description: "slow", prompt: "CHILD-SLOW SLOW-START: answer." } }),
+			// Until the child's prompt is held in its input handler, after the child session opened.
+			() => ({ tool: "bash", args: { command: `until [ -e "$MYPI_SLOW_MARK" ]; do sleep 0.1; done` } }),
+			() => ({ tool: "task_stop", args: { id: "a1" } }),
+			() => ({ text: "stopped it" }),
+		],
+		[() => ({ text: "the child ran" })],
+	);
+	const mark = join(agent.root, "held");
+	const pi = startMypi({ agent, extraArgs: ["-e", fixture("slow-start.ts")], env: { MYPI_SLOW_MARK: mark } });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	assert.equal(seen.parent.length, 4, "the parent stopped it");
+	// Past the input handler's hold, when a missed stop lets the child's request through.
+	await new Promise((resolve) => setTimeout(resolve, 4_000));
+	assert.equal(seen.child.length, 0, "the stopped child sent a request");
+});
+
 /** A repository with one commit, and the path mypi gives the worktree of the session's subagent `id`. */
 function repo(agent) {
 	const dir = join(agent.root, "repo");

@@ -142,6 +142,7 @@ function cliResourceOptions() {
 	const paths = (values?: string[]) => values?.map((value) => cliPath(value));
 	return {
 		flagValues: new Map([...args.unknownFlags, [CHILD_FLAG, true]]),
+		excludeTools: args.excludeTools ?? [],
 		loader: {
 			additionalExtensionPaths: paths(args.extensions),
 			additionalSkillPaths: paths(args.skills),
@@ -253,8 +254,11 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				extensionFactories: [
 					...BUILTINS,
 					(child: ExtensionAPI) => {
-						child.on("before_agent_start", (event) => {
+						child.on("before_agent_start", (event, childCtx) => {
 							event.systemPromptOptions.promptGuidelines.push(childNote(record));
+							// A stop during the prompt's preflight came before Pi had a run to abort; the run is active
+							// now, so this abort ends it before its first request.
+							if (childWaits.get(childCtx.sessionManager.getSessionId())?.aborted) childCtx.abort();
 						});
 					},
 				],
@@ -293,9 +297,11 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					sessionStartEvent: options.sessionStartEvent,
 					model: resolved.model,
 					thinkingLevel: (record.thinking as any) ?? resolved.thinkingLevel,
-					// The parent's active tools, so `--tools` and runtime narrowing carry over.
-					tools: record.tools,
-					excludeTools: TOOLS,
+					// The parent's active tools, so `--tools` and runtime narrowing carry over; a continued run
+					// also loses what the parent has turned off since. `--exclude-tools` also covers MCP tools,
+					// which the allowlist leaves out.
+					tools: record.tools.filter((tool) => pi.getActiveTools().includes(tool)),
+					excludeTools: [...TOOLS, ...cli.excludeTools],
 				})),
 				services,
 				diagnostics: services.diagnostics,
