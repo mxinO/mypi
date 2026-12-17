@@ -1,6 +1,6 @@
 {
   "name": "mypi",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "A full-featured Pi harness: subagents, background commands, goals, todo, web tools and a command guard as Pi extensions",
   "type": "module",
