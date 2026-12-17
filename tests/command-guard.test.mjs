@@ -138,12 +138,20 @@ test("forced rm the Codex review found unblocked is blocked", () => {
 		"env -S 'sh -c' 'rm -rf x'",
 		"env -S'rm -f' x",
 		"env -iS'rm -f' x",
+		"env -iS 'rm -f' x",
+		"env -uSSH_AUTH_SOCK rm -rf x",
+		"env -C/home/Sam rm -rf x",
+		"env -u SOME rm -rf x",
+		"env -iuSOME rm -rf x",
+		"env -a x rm -rf y",
+		"env --argv0 x rm -rf y",
+		"env -aS rm -rf y",
 		"env -S \"bash -c\" \"rm -rf x\"",
 		"echo $((1 + $(rm -f x; echo 2)))",
 		"(( n = $(rm -rf x; echo 1) ))",
 		"cat <<EOF\n$((1 + `rm -f x`))\nEOF",
 	]) assert.equal(hasForcedRm(script), true, JSON.stringify(script));
-	for (const script of ["ls &>/dev/null -f x", "bash -C ./x.sh", "env -S 'ls -f' x", "env -S echo 'rm -f x'", "env -S echo \"it's rm -f\"", "echo $((1 + $(echo 2)))"]) {
+	for (const script of ["ls &>/dev/null -f x", "bash -C ./x.sh", "env -S 'ls -f' x", "env -S echo 'rm -f x'", "env -uSOMEVAR ls -f x", "env -C /home/Sam ls -f x", "env -S echo \"it's rm -f\"", "echo $((1 + $(echo 2)))"]) {
 		assert.equal(hasForcedRm(script), false, script);
 	}
 });
