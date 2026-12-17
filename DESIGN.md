@@ -163,16 +163,19 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   system messages (a tool loaded mid-run) stay, after the shared prefix; after the child's own
   compaction the marked message is gone and the child's own head is sent.
   The note stays in the child's system prompt (it survives the child's compaction) and also leads
-  the child's first message, which names the declared tools the child cannot use; a call to one
-  fails with Pi's "Tool X not found", checked before validation and hooks, so read-only still holds.
-  No swap, the child's own head as before: on another model; when the parent's prompt is forced by
-  an extension (`before_agent_start` returning `systemPrompt`: its effective prompt differs from its
-  system messages); when the parent does not declare every tool the child has, the same way; and for
-  a fork whose seed a compaction replaced before its first request. Each is decided once, before the
-  first request, and kept. Known limit: declarations a `prepareLoadout` hook hides (codemode's
-  `only`) are left out of a request after the context handlers, which neither side can see; a
-  parent and child with different hidden sets do not share the prefix. Session affinity
-  (`prompt_cache_key`) is not shared.
+  the child's first message, a "harness note" saying the system prompt (and for a fork the
+  conversation) was written for the other agent, that the note wins where they differ, and which
+  declared tools the child cannot use (MCP tools left out: they register after the note is written);
+  for a fork it replaces the fork framing. A call to such a tool fails with Pi's "Tool X not
+  found", checked before validation and hooks, so read-only still holds.
+  No swap, the child's own head and note as before: on another model; in a worktree (the parent's
+  prompt names the parent's directory, where the child's edits must not go); when the parent's
+  prompt is forced by an extension (`before_agent_start` returning `systemPrompt`: its effective
+  prompt differs from its system messages); with codemode's `only` mode set (its `prepareLoadout`
+  hides declarations after the context handlers, where neither side sees them); when the parent
+  does not declare every tool the child has, the same way; and for a fork whose seed a compaction
+  replaced before its first request. Each is decided once, before the first request, and kept.
+  Session affinity (`prompt_cache_key`) is not shared.
 - Not included: named agent types, nested subagents. A child has no UI, so a plugin's
   confirm-gated actions are refused in it; a parent started with `--api-key` or on a llama.cpp model cannot
   pass that to a child.
