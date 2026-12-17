@@ -377,3 +377,20 @@ test("with a custom system prompt, a child's own prompt holds its note after the
 	assert.match(system, /You are a subagent: another agent, not the user/);
 	assert.match(system, /You are read-only: you have no edit or write tool\./);
 });
+
+test("a child an extension moves to another model sends its own prompt", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "moved", prompt: "CHILD-MOVED: look." } }), () => ({ text: "started" })],
+		{ "CHILD-MOVED": [() => ({ text: "looked" })] },
+		{ models: (json) => json.providers.fake.models.push({ id: "other", contextWindow: 100000, maxTokens: 1000 }) },
+	);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "child-model.ts")] });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (moved) finished"), "the child reported");
+	const [child] = seen["CHILD-MOVED"];
+	assert.equal(child.model, "other");
+	assert.match(text(child.messages[0]), /You are powered by the model other/);
+	assert.ok(!names(child).includes("agent"), names(child).join(","));
+});

@@ -229,6 +229,8 @@ export function captureSystem(pi: ExtensionAPI, hub: Hub) {
  */
 interface Prefix {
 	T0: number;
+	/** The parent's model: a child moved to another (by an extension) sends its own prefix. */
+	model?: string;
 	marker?: number;
 	replacement: any[];
 	/** Decided at the first request: the swap would not hold (see `pinPrefix`). */
@@ -347,6 +349,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 								prefix = entry?.data ?? null;
 							}
 							if (!prefix || prefix.disabled) return undefined;
+							if (prefix.model && (childCtx.model ? `${childCtx.model.provider}/${childCtx.model.id}` : undefined) !== prefix.model) return undefined;
 							if (prefix.marker === undefined) {
 								const compacted = (childCtx.sessionManager.buildContextEntries() as any[]).some((each) => each?.type === "compaction");
 								const pinned = pinPrefix(event.messages, prefix, compacted);
@@ -435,7 +438,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 			const declared = getCurrentTools(plan.replacement.length ? plan.replacement : (seeds.get(record.id) ?? []).filter(isSystem)).map((tool) => tool.name);
 			const own = session.getActiveToolNames();
 			if (declared.length && own.every((tool) => declared.includes(tool))) {
-				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), replacement: plan.replacement } satisfies Prefix);
+				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), model: record.model, replacement: plan.replacement } satisfies Prefix);
 				// Outside the allowlist (Pi activates no direct `mcp__` tool for an allowlisted child), or in it
 				// but not registered here (the goal tools), except the MCP resource tools, which register when a
 				// server connects, after this.
