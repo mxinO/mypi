@@ -18,6 +18,7 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
+	convertToLlm,
 	createCodemodeExtension,
 	createMcpExtension,
 	createToolSearchExtension,
@@ -560,6 +561,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				if (params.fork) seeds.set(id, forkSeed(
 						(hub.forkMessages ?? ((messages) => messages))(toolCtx.sessionManager.buildSessionProjection().messages),
 						toolCallId,
+						convertToLlm,
 					));
 				const own = toolCtx.model ? `${toolCtx.model.provider}/${toolCtx.model.id}` : undefined;
 				const model = params.model ?? own;

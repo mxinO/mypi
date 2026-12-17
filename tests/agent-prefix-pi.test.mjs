@@ -276,3 +276,30 @@ test("with codemode's only mode set, a child sends its own prefix", async () => 
 	assert.match(text(child.messages[0]), /You are a subagent/);
 	assert.equal(text(child.messages[1]), "CHILD-CODE: look.");
 });
+
+test("a fork after its parent compacted starts with the parent's last request, summary included", async () => {
+	const { agent, seen } = await scripted(
+		[
+			() => ({ tool: "bash", args: { command: "echo hi" } }),
+			() => ({ text: "said hi" }),
+			// After the compaction.
+			() => ({ tool: "agent", args: { description: "after", prompt: "CHILD-AFTER: do it.", fork: true } }),
+			() => ({ text: "started" }),
+		],
+		{ "CHILD-AFTER": [() => ({ text: "done it" })] },
+		// Keep almost nothing, so the compaction has something to summarize.
+		{ settings: { compaction: { keepRecentTokens: 1 } } },
+	);
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await pi.request({ type: "compact" }, 60_000);
+	await pi.prompt("now fork", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (after) finished"), "the fork reported");
+	const parent = issuing(seen.parent, "CHILD-AFTER");
+	assert.ok(text(parent.messages[1]).includes("<summary>"), "the parent compacted before the call");
+	const [child] = seen["CHILD-AFTER"];
+	samePrefix(child, parent, "fork after compaction");
+	assert.equal(JSON.stringify(child.messages.slice(0, parent.messages.length)), JSON.stringify(parent.messages), "the history differs");
+});

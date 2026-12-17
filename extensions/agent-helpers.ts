@@ -86,9 +86,10 @@ export interface ChildWait {
  * The conversation a forked child starts from: the parent's context up to, not including, the
  * assistant message that holds the `agent` call (or the call it was made from), without subagent
  * notifications (they are about the parent's children), and with summaries turned into plain context
- * messages a session can store.
+ * messages a session can store, holding the text the parent's requests carry (`toLlm`, Pi's
+ * `convertToLlm`), so the child's history starts like the parent's.
  */
-export function forkSeed(messages: any[], toolCallId: string): any[] {
+export function forkSeed(messages: any[], toolCallId: string, toLlm: (messages: any[]) => any[]): any[] {
 	const holder = messages.findLastIndex(
 		(message) =>
 			message.role === "assistant" &&
@@ -100,7 +101,7 @@ export function forkSeed(messages: any[], toolCallId: string): any[] {
 		.filter((message) => !(message.role === "custom" && message.customType === KIND))
 		.map((message) =>
 			message.role === "compactionSummary" || message.role === "branchSummary"
-				? { role: "custom", customType: "mypi-agent-summary", content: message.summary, display: false, timestamp: message.timestamp }
+				? { role: "custom", customType: "mypi-agent-summary", content: toLlm([message])[0].content, display: false, timestamp: message.timestamp }
 				: message,
 		);
 }
