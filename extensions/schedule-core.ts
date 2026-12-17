@@ -84,9 +84,10 @@ const SEARCH_DAYS = 366 * 8;
  * skips does not run; one it repeats runs once, at its first occurrence.
  */
 export function nextRun(cron: Cron, after: Date): Date | undefined {
-	const start = new Date(after.getTime());
-	start.setSeconds(0, 0);
-	start.setMinutes(start.getMinutes() + 1);
+	// The next whole minute, counted in epoch time: local-time setters resolve a time in an hour that a
+	// daylight-saving change repeats to its FIRST occurrence, which moved `start` an hour back and made a
+	// past run due again, over and over, until the clock passed it.
+	const start = new Date((Math.floor(after.getTime() / 60_000) + 1) * 60_000);
 	const sorted = (values: Set<number>) => [...values].sort((a, b) => a - b);
 	const hours = sorted(cron.hours);
 	const minutes = sorted(cron.minutes);
@@ -346,13 +347,15 @@ export class Schedules {
 		const now = this.hooks.now();
 		const due: Delivery[] = [];
 		for (const record of this.records.values()) {
-			if (this.inFlight.has(record.id) || record.next === undefined || record.next > now) continue;
-			// Ended while the process was suspended.
+			if (this.inFlight.has(record.id) || record.next === undefined) continue;
+			// Ended while the process was suspended, or before its next run came (a first run past the 30
+			// days): checked before that run's time, or it would outlive its end.
 			if (record.expiresAt !== undefined && record.expiresAt <= now) {
 				this.remove(record.id);
 				this.hooks.notice?.({ user: scheduleNotices.expired(record.id), model: scheduleTexts.expired(record.id) });
 				continue;
 			}
+			if (record.next > now) continue;
 			const cron = parseCron(record.cron);
 			// The latest occurrence that is due: earlier ones collapse into it.
 			let latest = record.next;
@@ -402,7 +405,9 @@ export class Schedules {
 		let next: number | undefined;
 		for (const record of this.records.values()) {
 			if (this.inFlight.has(record.id) || record.next === undefined) continue;
-			if (next === undefined || record.next < next) next = record.next;
+			// Woken at its end too, if that comes first, so takeDue can end it.
+			const at = record.expiresAt !== undefined ? Math.min(record.next, record.expiresAt) : record.next;
+			if (next === undefined || at < next) next = at;
 		}
 		return next;
 	}

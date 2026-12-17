@@ -213,3 +213,36 @@ test("a recurring schedule past its end while the process slept is removed, not 
 	assert.deepEqual(schedules.list(), []);
 	assert.deepEqual(notices, [{ user: "Schedule s1 ended (30 days).", model: scheduleTexts.expired("s1") }]);
 });
+
+test("daylight saving: from inside the repeated hour, no past run comes back", () => {
+	// 06:10Z on 2027-11-07 is 01:10 EST, the SECOND 01:10 in New York.
+	const after = new Date("2027-11-07T06:10:00Z");
+	for (const cron of ["30 1 * * *", "30 * * * *", "*/15 * * * *"]) {
+		const at = nextRun(parseCron(cron), after);
+		assert.ok(at.getTime() > after.getTime(), `${cron}: ${at.toISOString()} is after ${after.toISOString()}`);
+	}
+	const h = harness("2027-11-07T06:10:00Z");
+	h.add("*/15 * * * *", true);
+	const seen = [];
+	for (let i = 0; i < 4; i++) {
+		h.at(new Date(h.schedules.get("s1").next).toISOString());
+		const [due] = h.schedules.takeDue();
+		seen.push(due.due);
+		h.schedules.delivered("s1");
+	}
+	assert.equal(new Set(seen).size, 4, "each run is a new time");
+	assert.ok(seen.every((t, i) => i === 0 || t > seen[i - 1]));
+});
+
+test("a recurring schedule whose first run is past its end ends at its end", () => {
+	const notices = [];
+	let now = new Date("2026-12-14T09:00:00").getTime();
+	const schedules = new Schedules({ persist: () => {}, now: () => now, notice: (text) => notices.push(text) });
+	schedules.add(schedules.draft({ cron: "0 9 29 2 *", recurring: true, prompt: "p", by: "user" }));
+	const end = schedules.get("s1").expiresAt;
+	assert.equal(schedules.nextDue(), end, "woken at its end, not at a first run past it");
+	now = end;
+	assert.deepEqual(schedules.takeDue(), []);
+	assert.deepEqual(schedules.list(), []);
+	assert.deepEqual(notices, [{ user: "Schedule s1 ended (30 days).", model: scheduleTexts.expired("s1") }]);
+});
