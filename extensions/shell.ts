@@ -191,7 +191,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 							return Promise.resolve({ exitCode: 0 });
 						}
 						// A timeout is the model's own limit: such a command stays in the foreground.
-						if (options.timeout !== undefined) return local.exec(command, cwd, { ...options, onData: (data) => (capture.write(data), options.onData(data)) });
+						if (options.timeout !== undefined) return local.exec(command, cwd, { ...options, onData: (data) => capture.forward(data, options.onData) });
 						return foreground(command, cwd, options);
 					},
 				};
@@ -204,8 +204,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					let moved: string | undefined;
 					const onData = (data: Buffer) => {
 						if (moved) return shells.write(moved, data);
-						options.onData(data);
-						capture.write(data);
+						capture.forward(data, options.onData);
 					};
 					const run = local.exec(command, cwd, { ...options, signal: controller.signal, onData });
 					let settled = false;

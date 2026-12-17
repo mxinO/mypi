@@ -313,8 +313,8 @@ and `/tasks`.
 - **mypi owns every output file.** Output passes through mypi on its way to Pi, so a foreground
   command's output past 16KB or 2000 lines goes to mypi's file, through the same writer as a
   background command's: cleaned of terminal escapes, stopped at 20MB while the command runs on. The
-  cut is made from that file; Pi's own copy (made past 50KB) is removed, and Pi's TUI names mypi's
-  file. A command moved to the background keeps the same file, so each command has one. If mypi's
+  cut is made from that file; Pi's own copy (made past 50KB) is fed only until mypi's file is full,
+  so it is never larger, and is removed; Pi's TUI names mypi's file. A command moved to the background keeps the same file, so each command has one. If mypi's
   file cannot be written, Pi's own result stands.
 - **Every end is reported once** (`extensions/shell-core.ts`, Pi-free and unit-tested): exit code,
   timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message

@@ -313,14 +313,19 @@ test("a long result keeps its first and last lines from mypi's file, with the mi
 	assert.ok(partial.endsWith(`\n\n[Bytes 8193-191808 of 200000 omitted above. Full output: ${long.path}]\n\nCommand aborted`), partial.slice(-120));
 });
 
-test("output past the file's 20MB keeps its real end, from memory, and says what the file holds", async () => {
+test("output past the file's 20MB keeps its real end, from memory, says what the file holds, and stops feeding Pi's copy", async () => {
 	const line = `${"y".repeat(99)}\n`;
 	const count = Math.ceil((OUTPUT_LIMIT + 1024 * 1024) / line.length);
 	const path = join(dir, `big-${process.hrtime.bigint()}.log`);
 	const c = new Capture(() => path);
 	const chunk = Buffer.from(line.repeat(10_000));
-	for (let i = 0; i < count / 10_000; i++) c.write(chunk);
-	c.write(Buffer.from("THE-END\n"));
+	// What Pi is passed for its own copy, which has no cap of its own.
+	let toPi = 0;
+	const pi = (data) => (toPi += data.length);
+	for (let i = 0; i < count / 10_000; i++) c.forward(chunk, pi);
+	c.forward(Buffer.from("THE-END\n"), pi);
+	assert.ok(toPi <= OUTPUT_LIMIT + chunk.length, `${toPi} bytes reached Pi`);
+	assert.ok(toPi >= OUTPUT_LIMIT - chunk.length, "Pi's copy is fed until the cap");
 	const total = Math.ceil(count / 10_000) * 10_000 + 1;
 	const { text, cut } = await c.result("...\n\nCommand exited with code 2", "Command exited with code 2");
 	assert.ok(text.startsWith(line), text.slice(0, 120));

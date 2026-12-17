@@ -131,6 +131,15 @@ export class Capture {
 		if (this.bytes > CAP_BYTES || this.newlines + (this.partial ? 1 : 0) > CAP_LINES) this.open();
 	}
 
+	/**
+	 * Takes a chunk and passes it on to Pi (`onData`, which keeps its own copy in a file) until
+	 * mypi's file is full: past that, Pi's copy would grow without limit. The result is mypi's.
+	 */
+	forward(data: Buffer, onData: (data: Buffer) => void) {
+		this.write(data);
+		if (!this.output?.capped) onData(data);
+	}
+
 	/** The output's file, made now if it was not yet; nothing if it cannot be made. */
 	open(): Output | undefined {
 		if (this.output || this.failed) return this.output;
