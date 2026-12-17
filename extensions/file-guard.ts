@@ -52,6 +52,8 @@ export const guardTexts = {
 /** The versions a session has seen, and the check `edit` and `write` must pass. */
 export class FileVersions {
 	private seen = new Map<string, string>();
+	/** Edits and writes let through and not yet ended, by tool call id. */
+	private running = new Map<string, { key: string; tool: "edit" | "write" }>();
 
 	/** Records the version of a file the model has just read or written. */
 	saw(path: string): void {
@@ -75,9 +77,30 @@ export class FileVersions {
 		this.seen.clear();
 	}
 
-	/** Why `tool` may not change `path` now, or undefined when it may (a new file needs no read). */
-	check(path: string, tool: "edit" | "write"): string | undefined {
+	/**
+	 * Why `tool` may not change `path` now, or undefined when it may (a new file needs no read). With
+	 * `callId`, an allowed call is held as running until `ended`: a write beside another change of the
+	 * same file (calls in one batch all pass the check before any runs) would undo it, so it is refused.
+	 * Edits beside edits run one after another on the current text, as Pi queues them.
+	 */
+	check(path: string, tool: "edit" | "write", callId?: string): string | undefined {
 		const current = versionOf(path);
+		const key = current?.key ?? path;
+		for (const run of this.running.values()) {
+			if (run.key === key && (tool === "write" || run.tool === "write")) return guardTexts.changed(path);
+		}
+		const reason = this.stale(current, path, tool);
+		if (!reason && callId !== undefined) this.running.set(callId, { key, tool });
+		return reason;
+	}
+
+	/** An edit or write let through by `check` has ended; with no id, every one (the turn ended). */
+	ended(callId?: string): void {
+		if (callId === undefined) this.running.clear();
+		else this.running.delete(callId);
+	}
+
+	private stale(current: { key: string; version: string } | undefined, path: string, tool: "edit" | "write"): string | undefined {
 		if (!current) return undefined;
 		const seen = this.seen.get(current.key);
 		if (seen === undefined) return guardTexts.notRead(path, tool);
@@ -101,7 +124,7 @@ export default function (pi: ExtensionAPI) {
 		if (!path) return;
 		if (event.toolName === "read") before.set(event.toolCallId, versionOf(path)?.version);
 		if (event.toolName !== "edit" && event.toolName !== "write") return;
-		const reason = versions.check(path, event.toolName);
+		const reason = versions.check(path, event.toolName, event.toolCallId);
 		if (reason) return { block: true, reason };
 	});
 
@@ -109,10 +132,13 @@ export default function (pi: ExtensionAPI) {
 	// longer has the files' text, so it reads them again before it changes them.
 	pi.on("session_compact", () => versions.clear());
 	pi.on("session_tree", () => versions.clear());
+	// Every call of a turn has ended with it, also one a later handler blocked, which has no result here.
+	pi.on("turn_end", () => versions.ended());
 
 	pi.on("tool_result", (event, ctx) => {
 		const start = before.get(event.toolCallId);
 		before.delete(event.toolCallId);
+		versions.ended(event.toolCallId);
 		if (event.isError || !TOOLS.has(event.toolName)) return;
 		const path = pathOf(event.input, ctx.cwd);
 		if (!path) return;

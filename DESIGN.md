@@ -220,7 +220,8 @@ Six small gaps, each closed as the references close it:
   model last read or wrote it (device, inode, size and modification time, as Pi's own
   `getFileRevision`), so an edit from a stale view does not undo someone else's change. A read's
   version is taken before it runs, so a change made meanwhile is not taken as read. A new file
-  needs no read. Each session keeps its own record in memory, so a file a subagent changed is
+  needs no read. A `write` beside another change of the same file in one batch (each passed the
+  check before either ran) is refused until that one ends; edits beside edits apply in turn. Each session keeps its own record in memory, so a file a subagent changed is
   read again, and so is every file after `/resume` or a subagent's next run.
 - **Shell functions** (`extensions/shell-snapshot.ts`): Pi runs `bash -c`, which reads no startup
   file, so `conda activate` or `module load` fail. Like Codex's shell snapshot, the functions of
