@@ -134,8 +134,9 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   may not replay on another model family).
 - **Worktree** isolation adds `git worktree add -b mypi/agent-<session>-<id>` from HEAD under
   `<git common dir>/mypi-worktrees/`; the child works there and is told the path it replaces.
-  After each run a worktree whose HEAD is unchanged and whose status is empty is removed with its
-  branch; otherwise it is kept and named in the notification.
+  After each run a worktree whose HEAD and branch are unchanged and whose status is empty is removed
+  with its branch, without `--force` and only while the branch is still at its base; otherwise it is
+  kept and named in the notification. A path that was taken when the child started is left alone.
   Worktree commands run one at a time and retry on git lock errors.
 - **Usage**: each run's model usage is added to the parent's (`pi.appendUsage`, kind `subagent`).
 - Not included: named agent types, nested subagents. A child has no UI, so a plugin's

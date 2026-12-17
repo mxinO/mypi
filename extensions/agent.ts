@@ -376,12 +376,20 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 		// A fork's starting conversation is needed until its session holds it.
 		if (memory.has(record.id) || (record.file && existsSync(record.file))) seeds.delete(record.id);
 		const tree = record.worktree;
-		if (!tree || !existsSync(tree.path)) return undefined;
-		const [status, head] = await Promise.all([git(tree.path, ["status", "--porcelain=v1", "-uall"]), git(tree.path, ["rev-parse", "HEAD"])]);
-		if (!status.trim() && head.trim() === tree.base) {
+		// A path this child did not create (its start found it taken) is not its to remove.
+		if (!tree?.created || !existsSync(tree.path)) return undefined;
+		const [status, head, branch] = await Promise.all([
+			git(tree.path, ["status", "--porcelain=v1", "-uall"]),
+			git(tree.path, ["rev-parse", "HEAD"]),
+			// The branch too: a detached HEAD at the base can leave commits on it.
+			git(tree.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${tree.branch}`]).catch(() => ""),
+		]);
+		if (!status.trim() && head.trim() === tree.base && branch.trim() === tree.base) {
 			try {
-				await gitLocked(tree.repo, ["worktree", "remove", "--force", tree.path]);
-				await gitLocked(tree.repo, ["branch", "-D", tree.branch]);
+				// Without --force, and only while the branch is still at the base: git refuses, and the tree is
+				// kept, if something changed it since the check.
+				await gitLocked(tree.repo, ["worktree", "remove", tree.path]);
+				await gitLocked(tree.repo, ["update-ref", "-d", `refs/heads/${tree.branch}`, tree.base]);
 				return undefined;
 			} catch {
 				// Kept and reported below (for example, a worktree with submodules).
