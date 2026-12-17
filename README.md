@@ -76,7 +76,7 @@ Design and rules: [DESIGN.md](DESIGN.md).
 mypi installs with Pi's own package manager, pinned to a release tag:
 
 ```sh
-pi install git:github.com/mxinO/mypi@v0.4.0
+pi install git:github.com/mxinO/mypi@v0.4.1
 ```
 
 Needs Node >= 22.19 and Pi 1.10.0 (the version the tests run on). Pi clones the repository to
