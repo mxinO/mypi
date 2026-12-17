@@ -107,8 +107,9 @@ function unwrap(argv: string[]): Program {
 			let i = 0;
 			for (; i < args.length && (args[i].startsWith("-") || ASSIGNMENT.test(args[i])); i++) {
 				if (args[i] === "--") { i++; break; }
-				if (args[i] === "-S" || args[i] === "--split-string") return { args: [], layers: layers + 1, split: args[i + 1] ?? "" };
-				if (args[i].startsWith("--split-string=")) return { args: [], layers: layers + 1, split: args[i].slice(15) };
+				// The split string's words come first; the arguments after it follow them.
+				if (args[i] === "-S" || args[i] === "--split-string") return { args: [], layers: layers + 1, split: args.slice(i + 1).join(" ") };
+				if (args[i].startsWith("--split-string=")) return { args: [], layers: layers + 1, split: [args[i].slice(15), ...args.slice(i + 1)].join(" ") };
 				if (args[i] === "-u" || args[i] === "-C" || args[i] === "--unset" || args[i] === "--chdir") i++;
 			}
 			words = args.slice(i);
@@ -150,7 +151,7 @@ function isForcedRm(argv: string[], depth: number): boolean {
 	return false;
 }
 
-const isCommandFlag = (arg: string) => /^-[a-z]*c[a-z]*$/.test(arg);
+const isCommandFlag = (arg: string) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg);
 
 /** True when a command is a shell that reads its script from stdin: `-s`, or no `-c` and no script file. */
 function readsScriptFromStdin(argv: string[]): boolean {
@@ -264,7 +265,7 @@ export function parseCommands(script: string): string[][] {
 			endWord();
 		} else if ((c === "<" || c === ">") && script[i + 1] === "(") { // process substitution
 			i = substitution(script, i + 1, substitute, append);
-		} else if (c === ">" || c === "<") {
+		} else if (c === ">" || c === "<" || (c === "&" && script[i + 1] === ">")) { // `&>` and `&>>` too
 			if (word !== null && /^\d+$/.test(word)) word = null; // a file descriptor, as in 2>&1
 			endWord();
 			if (c === "<" && script[i + 1] === "<" && script[i + 2] !== "<") {
@@ -275,7 +276,9 @@ export function parseCommands(script: string): string[][] {
 			while (script[i + 1] === ">" || script[i + 1] === "<" || script[i + 1] === "&" || script[i + 1] === "|") i++;
 			skipNextWord = true;
 		} else if (word === null && isArithmetic(script, i)) {
-			i = closingParen(script, i + 1); // arithmetic (( ... ))
+			const end = closingParen(script, i + 1); // arithmetic (( ... )), whose substitutions still run
+			substitutionsIn(script.slice(i + 2, end), substitute);
+			i = end;
 		} else if (c === "\n") {
 			endCommand();
 			for (const doc of pending.splice(0)) {
@@ -309,6 +312,7 @@ export function parseCommands(script: string): string[][] {
 function substitution(script: string, open: number, substitute: (inner: string) => void, append: (text: string) => void): number {
 	const end = closingParen(script, open + 1);
 	if (!isArithmetic(script, open)) substitute(script.slice(open + 1, end));
+	else substitutionsIn(script.slice(open + 2, end), substitute); // $(( ... $(cmd) ... ))
 	append(script.slice(open - 1, end + 1));
 	return end;
 }
@@ -328,6 +332,7 @@ function substitutionsIn(text: string, substitute: (inner: string) => void): voi
 		else if (text[i] === "$" && text[i + 1] === "(") {
 			const end = closingParen(text, i + 2);
 			if (!isArithmetic(text, i + 1)) substitute(text.slice(i + 2, end));
+			else substitutionsIn(text.slice(i + 3, end), substitute);
 			i = end;
 		} else if (text[i] === "`") {
 			const end = closingBacktick(text, i + 1);
