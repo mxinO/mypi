@@ -31,7 +31,8 @@ const SUMMARY = (request) => request.messages.some((message) => text(message).in
 
 /**
  * A parent and its children, each following its own script. A request is a child's when one of its
- * user messages contains that child's marker (its task); a summary request answers "SUMMARY".
+ * user messages contains that child's marker (its task); a summary request answers "SUMMARY" and the
+ * markers it saw.
  */
 async function scripted(parent, children, { settings, models } = {}) {
 	const seen = { parent: [], summary: [] };
@@ -39,7 +40,8 @@ async function scripted(parent, children, { settings, models } = {}) {
 	const route = (request) => {
 		if (SUMMARY(request)) {
 			seen.summary.push(request);
-			return { text: "SUMMARY" };
+			// Naming the child it summarizes, so that child's later requests are still told apart.
+			return { text: ["SUMMARY", ...Object.keys(children).filter((marker) => JSON.stringify(request.messages).includes(marker))].join(" ") };
 		}
 		const who = Object.keys(children).find((marker) => request.messages.some((message) => message.role === "user" && text(message).includes(marker))) ?? "parent";
 		seen[who].push(request);
@@ -351,4 +353,27 @@ test("a direct MCP tool of the parent is named unavailable to the child, and fai
 	assert.ok(names(first).includes("mcp__fake__ping"), "the parent's MCP tool is not declared");
 	assert.match(text(first.messages[1]), /The tools [^\]]*mcp__fake__ping[^\]]* are listed but not available to you/);
 	assert.equal(lastToolResult(second), "Tool mcp__fake__ping not found");
+});
+
+test("with a custom system prompt, a child's own prompt holds its note after the child compacts", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "custom", prompt: "CHILD-CUSTOM: count.", read_only: true } }), () => ({ text: "started" })],
+		{ "CHILD-CUSTOM": [() => ({ tool: "bash", args: { command: "seq 100000 106000" } }), () => ({ text: "counted" })] },
+		{
+			// A window the command's output fills (Pi estimates from text: no usage from this model).
+			settings: { compaction: { reserveTokens: 4000, keepRecentTokens: 1 } },
+			models: (json) => (json.providers.fake.models[0].contextWindow = 10000),
+		},
+	);
+	const pi = startMypi({ agent, extraArgs: ["--system-prompt", "CUSTOM-PROMPT: you help."] });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (custom) finished"), "the child reported");
+	const after = seen["CHILD-CUSTOM"].at(-1);
+	assert.ok(seen.summary.length && !said([after], "CHILD-CUSTOM: count."), "the child compacted its first message away");
+	const system = text(after.messages[0]);
+	assert.match(system, /^CUSTOM-PROMPT: you help\./);
+	assert.match(system, /You are a subagent: another agent, not the user/);
+	assert.match(system, /You are read-only: you have no edit or write tool\./);
 });

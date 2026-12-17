@@ -67,7 +67,7 @@ const NOTE_END =
 	"You cannot ask questions: decide minor points yourself and state them; if the way forward is destructive, irreversible or unclear, stop and report. Prefer foreground commands. Your final answer ends your run only when no background command you started is still running, and none outlives the run. Before finishing, stop with task_stop any background command that will not end by itself (such as a server) or that you no longer need; the others report when they end. End with a self-contained report: what you did, what you found, which files you changed, and anything left undone or uncertain.";
 const NOTE_FORK = "The conversation before your task is the other agent's, kept for context: do only your task.";
 
-/** The note appended to a child's system prompt guidelines. */
+/** The note in a child's system prompt (its `subagent` section). */
 export function childNote(record: Pick<ChildRecord, "fork" | "readOnly" | "worktree">): string {
 	const tree = record.worktree
 		? `You work in the git worktree ${record.worktree.path}, a separate checkout of ${record.worktree.repo}: use paths in it, not in ${record.worktree.repo}. Unless the task says to, do not commit, check out or reset, and never stash.`
@@ -332,7 +332,9 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					...BUILTINS,
 					(child: ExtensionAPI) => {
 						child.on("before_agent_start", (event, childCtx) => {
-							event.systemPromptOptions.promptGuidelines.push(childNote(record));
+							// A section of its own, not a guideline: Pi leaves the guidelines out of a custom prompt
+							// (`--system-prompt`, SYSTEM.md), and the note must outlast the first message's copy.
+							event.systemPromptOptions.sections.subagent = childNote(record);
 							// A stop during the prompt's preflight came before Pi had a run to abort; the run is active
 							// now, so this abort ends it before its first request.
 							if (childWaits.get(childCtx.sessionManager.getSessionId())?.aborted) childCtx.abort();
