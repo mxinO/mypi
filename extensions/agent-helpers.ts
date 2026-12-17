@@ -84,12 +84,16 @@ export interface ChildWait {
 
 /**
  * The conversation a forked child starts from: the parent's context up to, not including, the
- * assistant message that holds the `agent` call, without subagent notifications (they are about the
- * parent's children), and with summaries turned into plain context messages a session can store.
+ * assistant message that holds the `agent` call (or the call it was made from), without subagent
+ * notifications (they are about the parent's children), and with summaries turned into plain context
+ * messages a session can store.
  */
 export function forkSeed(messages: any[], toolCallId: string): any[] {
 	const holder = messages.findLastIndex(
-		(message) => message.role === "assistant" && message.content?.some?.((part: any) => part.type === "toolCall" && part.id === toolCallId),
+		(message) =>
+			message.role === "assistant" &&
+			// A call made from another tool (codemode) has the id `<calling id>/<n>`.
+			message.content?.some?.((part: any) => part.type === "toolCall" && (part.id === toolCallId || toolCallId.startsWith(`${part.id}/`))),
 	);
 	const kept = holder === -1 ? messages : messages.slice(0, holder);
 	return kept

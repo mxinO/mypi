@@ -97,6 +97,14 @@ test("a fork starts before the message holding the call, without notifications, 
 	assert.equal(forkSeed(messages, "zz").length, messages.length - 1);
 });
 
+test("a fork started from a nested call (codemode) starts before the message holding the outer call", () => {
+	const outer = { role: "assistant", content: [{ type: "toolCall", id: "c2", name: "codemode" }] };
+	const messages = [{ role: "user", content: "go" }, outer, { role: "toolResult", toolCallId: "c2", content: [] }];
+	assert.deepEqual(forkSeed(messages, "c2/1").map((message) => message.role), ["user"]);
+	// Only a nested id of that call: "c20" is another call.
+	assert.equal(forkSeed(messages, "c20").length, 3);
+});
+
 test("dedupe keeps the latest copy of each notification and leaves other messages alone", () => {
 	const note = (key) => ({ role: "custom", customType: KIND, content: key, details: { key } });
 	const user = { role: "user", content: "hi" };
