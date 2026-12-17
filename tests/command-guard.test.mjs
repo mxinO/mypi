@@ -136,6 +136,8 @@ test("forced rm the Codex review found unblocked is blocked", () => {
 		"env -S 'rm -f' x",
 		"env --split-string=rm -f x",
 		"env -S 'sh -c' 'rm -rf x'",
+		"env -S'rm -f' x",
+		"env -iS'rm -f' x",
 		"env -S \"bash -c\" \"rm -rf x\"",
 		"echo $((1 + $(rm -f x; echo 2)))",
 		"(( n = $(rm -rf x; echo 1) ))",

@@ -110,6 +110,7 @@ function unwrap(argv: string[]): Program {
 				// The split string's words come first; the arguments after it follow them unsplit.
 				if (args[i] === "-S" || args[i] === "--split-string") return { args: [], layers: layers + 1, split: splitThen(args[i + 1] ?? "", args.slice(i + 2)) };
 				if (args[i].startsWith("--split-string=")) return { args: [], layers: layers + 1, split: splitThen(args[i].slice(15), args.slice(i + 1)) };
+				if (/^-[^-]*S./.test(args[i])) return { args: [], layers: layers + 1, split: splitThen(args[i].slice(args[i].indexOf("S") + 1), args.slice(i + 1)) };
 				if (args[i] === "-u" || args[i] === "-C" || args[i] === "--unset" || args[i] === "--chdir") i++;
 			}
 			words = args.slice(i);
