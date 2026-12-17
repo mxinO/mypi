@@ -28,7 +28,7 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { declarationsEqual, getCurrentSystemPrompt, getCurrentTools, StringEnum } from "@earendil-works/pi-ai";
+import { contentText, declarationsEqual, getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Session } from "./agent-core.ts";
 import { childWaits, cliPath, forkSeed, KIND, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
@@ -250,6 +250,18 @@ export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean): 
 	const covered = getCurrentTools(messages).every((tool) => declared.some((each) => each.name === tool.name && declarationsEqual(each, tool)));
 	const ok = covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
 	return ok ? { ...prefix, marker: messages[at].timestamp } : { ...prefix, disabled: true };
+}
+
+/**
+ * Whether `prompt` (Pi's effective prompt, its sections in the builder's order) is what `system`
+ * replays (sections in the order they came): every part in it and the same length, so a forced prompt
+ * is told apart without regard to order.
+ */
+export function samePrompt(prompt: string, system: any[]): boolean {
+	const replayed = getCurrentSystemPrompt(system);
+	const head = getCurrentSystemMessage(system);
+	const parts = [contentText(head?.content ?? ""), ...Object.values(head?.sections ?? {})].filter((part): part is string => typeof part === "string" && part.length > 0);
+	return prompt.length === replayed.length && parts.every((part) => prompt.includes(part));
 }
 
 /** `messages` with the pinned initial system message replaced, or undefined when nothing changes. */
@@ -568,7 +580,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				// A prompt forced by an extension replaces the system messages in the parent's requests, and
 				// codemode's "only" mode leaves declarations out of them; neither is shared.
 				const hidden = (pi.getSettings() as any).codemode?.mode === "only";
-				if (hub.system?.length && !hidden && toolCtx.getSystemPrompt() === getCurrentSystemPrompt(hub.system)) {
+				if (hub.system?.length && !hidden && samePrompt(toolCtx.getSystemPrompt(), hub.system)) {
 					plans.set(id, { model: own, replacement: params.fork ? [] : structuredClone(hub.system) });
 				}
 				agents.start({

@@ -303,3 +303,19 @@ test("a fork after its parent compacted starts with the parent's last request, s
 	samePrefix(child, parent, "fork after compaction");
 	assert.equal(JSON.stringify(child.messages.slice(0, parent.messages.length)), JSON.stringify(parent.messages), "the history differs");
 });
+
+test("a fresh child shares a parent prompt whose sections came in another order than Pi builds them", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ text: "hello" }), () => ({ tool: "agent", args: { description: "order", prompt: "CHILD-ORDER: look." } }), () => ({ text: "started" })],
+		{ "CHILD-ORDER": [() => ({ text: "looked" })] },
+	);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "late-section.ts")] });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await pi.prompt("now start it", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (order) finished"), "the child reported");
+	const parent = issuing(seen.parent, "CHILD-ORDER");
+	assert.ok(text(parent.messages[0]).endsWith("<addendum>\nLATE ADDENDUM\n</addendum>"), "the addendum is not last in the parent's prompt");
+	samePrefix(seen["CHILD-ORDER"][0], parent, "reordered sections");
+});
