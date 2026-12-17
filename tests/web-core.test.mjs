@@ -135,7 +135,7 @@ test("a response without a search, or without answer and sources, is an error", 
 	assert.throws(() => searchResultOf({ output: [searchOutput[1]] }), /without searching/);
 	assert.throws(() => searchResultOf({ output: [{ type: "web_search_call", action: {} }] }), /no answer and no sources/);
 	const answered = { type: "message", content: [{ type: "output_text", text: "made up" }] };
-	assert.throws(() => searchResultOf({ output: [{ type: "web_search_call", status: "failed" }, answered] }), /web search failed/);
+	assert.throws(() => searchResultOf({ output: [{ type: "web_search_call", status: "failed" }, answered] }), /: the web search failed on the provider's side, not because of the query; retry once, and if it fails again, go on without it and say so$/);
 	assert.equal(searchResultOf({ output: [{ type: "web_search_call", status: "failed" }, { type: "web_search_call", status: "completed" }, answered] }).answer, "made up");
 });
 
@@ -424,6 +424,8 @@ test("a page's title is clamped", () => {
 	assert.equal(title.length, 201);
 	assert.ok(title.startsWith("Long title Long title"));
 	assert.ok(title.endsWith("…"));
+	// A blank article title falls back to the page's <title>.
+	assert.equal(htmlToMarkdown(`<html><head><title>Page  title</title></head><body><article><h1> </h1>${paragraph(1)}${paragraph(2)}</article></body></html>`, "https://x.example/").title, "Page title");
 	assert.equal(htmlToMarkdown(`<html><head><title> Short </title></head><body><p>Text.</p></body></html>`, "https://x.example/").title, "Short");
 });
 
@@ -438,6 +440,9 @@ test("empty links on a page with a long URL cannot blow up the markdown", () => 
 	assert.equal(lines.length, 3000);
 	assert.equal(lines[0], `[x](${url})`);
 	assert.equal(lines.at(-1), "x");
+	// Past the cap, a link that is already absolute adds nothing and keeps its URL.
+	const mixed = htmlToMarkdown(`<html><body>${'<p><a href="">x</a></p>'.repeat(1000)}<p><a href="https://y.example/z">y</a></p><p><a href="/rel">r</a></p></body></html>`, url).markdown.split("\n\n");
+	assert.deepEqual(mixed.slice(-2), ["[y](https://y.example/z)", "r"]);
 });
 
 test("a paragraph of thousands of links converts in seconds, whole and in order", () => {

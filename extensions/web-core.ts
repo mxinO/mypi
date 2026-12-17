@@ -286,7 +286,7 @@ export function searchResultOf(response: any): SearchResult {
 	const calls = response.output.filter((item: any) => item?.type === "web_search_call");
 	if (!calls.length) throw new Error("the model answered without searching; try a more specific query");
 	// A call without a status is taken as done; one that failed or never finished found nothing.
-	if (!calls.some((call: any) => call.status === undefined || call.status === "completed")) throw new Error("the web search failed; try again");
+	if (!calls.some((call: any) => call.status === undefined || call.status === "completed")) throw new Error("the web search failed on the provider's side, not because of the query; retry once, and if it fails again, go on without it and say so");
 	const sources: Source[] = [];
 	const seen = new Set<string>();
 	const add = (url: unknown, title: unknown) => {
@@ -665,19 +665,25 @@ export function htmlToMarkdown(html: string, url: string): { title?: string; mar
 	}
 	// Links the model can follow: absolute http(s), without tooltip titles; others keep only their text.
 	// Making a link absolute can lengthen it by the whole page URL (an empty href), so what that adds
-	// is capped at LINK_GROWTH; links past it keep only their text.
+	// is capped at LINK_GROWTH. Past it, an absolute http(s) link is kept as written, and a relative one
+	// keeps only its text.
 	let growth = 0;
+	const web = (target: URL | undefined) => target && (target.protocol === "http:" || target.protocol === "https:");
 	for (const link of document.querySelectorAll("a[href]")) {
 		link.removeAttribute("title");
 		const href = link.getAttribute("href")!;
 		let target: URL | undefined;
 		try {
-			if (growth <= LINK_GROWTH) target = new URL(href, url);
+			target = growth <= LINK_GROWTH ? new URL(href, url) : new URL(href);
 		} catch {}
-		const absolute = target && (target.protocol === "http:" || target.protocol === "https:") ? target.toString() : undefined;
-		growth += Math.max(0, (absolute?.length ?? 0) - href.length);
-		if (absolute && growth <= LINK_GROWTH) link.setAttribute("href", absolute);
-		else link.removeAttribute("href");
+		if (!web(target)) link.removeAttribute("href");
+		else if (growth > LINK_GROWTH) continue;
+		else {
+			const absolute = target!.toString();
+			growth += Math.max(0, absolute.length - href.length);
+			if (growth <= LINK_GROWTH) link.setAttribute("href", absolute);
+			else if (!web(URL.parse(href) ?? undefined)) link.removeAttribute("href");
+		}
 	}
 	// A list item's own bullet glyph, which some pages (arXiv) write as text, would print twice.
 	for (const item of document.querySelectorAll("li")) {
@@ -728,7 +734,7 @@ export function htmlToMarkdown(html: string, url: string): { title?: string; mar
 		: undefined;
 	const markdown = tidy(convert(content === undefined ? document.body : parseHTML(`<html><body>${content}</body></html>`).document.body, html));
 	// A title is shown whole, before the preview cut, so it is clamped like a line of text.
-	const shownTitle = (article?.title || title || "").replace(/\s+/g, " ").trim();
+	const shownTitle = [article?.title, title].map((each) => (each ?? "").replace(/\s+/g, " ").trim()).find(Boolean);
 	return { title: shownTitle ? (shownTitle.length > TITLE_CHARS ? `${shownTitle.slice(0, TITLE_CHARS)}…` : shownTitle) : undefined, markdown: markdown || `(${url} has no readable text)` };
 }
 
