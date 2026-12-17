@@ -262,7 +262,7 @@ test("Esc pauses the goal; only a command's abort right after it undoes the paus
 	assert.equal(stub.saved().status, "active", "/compact's own abort");
 	await stub.emit("agent_start");
 	await stub.emit("agent_settled", { aborted: true });
-	await new Promise((done) => setTimeout(done, 300));
+	await new Promise((done) => setTimeout(done, 1100));
 	await stub.emit("session_before_compact");
 	assert.deepEqual([stub.saved().status, stub.saved().reason], ["paused", "paused by Esc"], "Esc, then /compact typed later");
 });
@@ -270,9 +270,9 @@ test("Esc pauses the goal; only a command's abort right after it undoes the paus
 test("a session restored with another session's active goal (pi --fork) pauses it", async () => {
 	const goal = (owner) => ({ type: "custom", customType: GOAL_KIND, data: { goalId: "g1", objective: "o", status: "active", laps: 2, updatedAt: 1, ...(owner ? { owner } : {}) } });
 	const forked = await goalStub({ entries: [goal("parent")] });
-	assert.deepEqual([forked.saved().status, forked.saved().owner], ["paused", "session-1"]);
+	assert.deepEqual([forked.saved().status, forked.saved().owner], ["paused", forked.sessionId]);
 	for (const owner of ["session-1", undefined]) {
-		const own = await goalStub({ entries: [goal(owner)] });
+		const own = await goalStub({ sessionId: "session-1", entries: [goal(owner)] });
 		assert.equal(own.saved().status, "active", `owner ${owner}`);
 	}
 });

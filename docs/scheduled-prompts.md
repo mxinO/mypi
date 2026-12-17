@@ -113,7 +113,8 @@ user typed it.
 - **During compaction** (idle, not streaming), a message that starts a turn would start a run
   beside the compaction, so a due schedule waits: it is sent only when the session is idle or
   streaming, and checked again at `session_compact`, `agent_settled` and the one-minute re-arm (which
-  also covers a cancelled compaction).
+  also covers a cancelled compaction). A `/tree` summary holds it the same way, until `session_tree`
+  (or the re-arm, if the summary is cancelled).
 - **Several occurrences** due before one is delivered collapse to one, the latest (DeepSeek
   Harness's latest-only catch-up).
 - **Dropped deliveries are skipped, not re-sent.** If Esc or the end of a run drops a queued

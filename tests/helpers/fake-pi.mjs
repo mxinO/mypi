@@ -2,8 +2,10 @@
 // steered into on cue (a manual compaction, a shutdown under way, a session file not yet written).
 // Saved entries land in `entries`, which the session manager also reads; sent messages in `sent`.
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { realpathSync, rmSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -23,8 +25,11 @@ registerHooks({
 	},
 });
 
-/** A fake `pi` and the `ctx` its handlers get. `state.idle` is what ctx.isIdle() answers. */
-export function fakePi({ mode = "tui", sessionId = "session-1", entries = [], sessionFile = "/sessions/s.jsonl", flags = {} } = {}) {
+/**
+ * A fake `pi` and the `ctx` its handlers get. `state.idle` is what ctx.isIdle() answers. Each has its own
+ * session id, so background commands get an output folder of their own; `cleanup()` removes it.
+ */
+export function fakePi({ mode = "tui", sessionId = `stub-${randomUUID()}`, entries = [], sessionFile = "/sessions/s.jsonl", flags = {} } = {}) {
 	const handlers = new Map();
 	const commands = new Map();
 	const tools = new Map();
@@ -72,5 +77,6 @@ export function fakePi({ mode = "tui", sessionId = "session-1", entries = [], se
 		return result;
 	};
 	const command = (name, args = "") => commands.get(name).handler(args, ctx);
-	return { pi, ctx, state, entries, sent, notices, tools, emit, command };
+	const cleanup = () => rmSync(join(tmpdir(), `mypi-${userInfo().uid}`, sessionId), { recursive: true, force: true });
+	return { pi, ctx, state, entries, sent, notices, tools, emit, command, sessionId, cleanup };
 }

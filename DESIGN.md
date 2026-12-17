@@ -123,8 +123,9 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   transcript (`message_end`). After each parent run it is sent again: Esc and RPC's `clear_queue`
   drop queued messages, and one sent as a run ends can miss it. After Esc it is added without
   starting a run, so the interrupt holds. A `context` handler drops a duplicate when the original
-  survives too. One that comes during a manual compaction waits for it to end (a run started then
-  would run beside it). One `/tasks stop all` holds for the next message is also saved on its
+  survives too. One that comes during a manual compaction or a `/tree` summary waits for it to end
+  (a run started then would run beside it; a cancelled summary emits nothing, so a one-second check
+  covers it). One `/tasks stop all` holds for the next message is also saved on its
   record until seen, so a quit before then reports it on the next start. Print and JSON mode end when the run settles, so an `agent_before_settle` handler
   holds the run until the children report and hands the reports to the model; SIGINT, SIGTERM and
   SIGHUP stop the children during that wait (SIGTERM and SIGHUP end it at once; Pi's shutdown waits
@@ -401,7 +402,8 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
 - **Esc** pauses the goal in the TUI. In RPC, print and JSON an abort leaves it active (an RPC
   host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart). The
   TUI also aborts for `/compact`, a switch, `/fork`, `/tree` and quitting; their own event, within
-  200 ms of the abort, undoes the pause. An Esc followed later by one of them keeps it.
+  1 s of the abort, undoes the pause (Pi gives no other sign; that event follows within
+  milliseconds, while typing a command after Esc takes longer). An Esc followed later by one of them keeps it.
 - **Forks:** each goal record names the session that saved it; a session restored with another
   session's active goal (`/fork`, or `pi --fork`, which starts as "startup") pauses it.
 - **A new session's file** is written by Pi only with its first message: `/goal` in the TUI that

@@ -259,11 +259,13 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		status();
 		arm();
 	});
-	// /tree restores the tool list from the transcript, which can switch the tool off.
+	// /tree restores the tool list from the transcript, which can switch the tool off. Its summary held
+	// what fell due (like a compaction), so check now; a cancelled or failed summary has the re-arm.
 	pi.on("session_tree", () => {
 		if (!active) return;
 		const tools = pi.getActiveTools();
 		if (!tools.includes("schedule_create")) pi.setActiveTools([...tools, "schedule_create"]);
+		tick();
 	});
 	pi.on("session_shutdown", () => {
 		clearTimeout(timer);

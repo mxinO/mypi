@@ -482,7 +482,7 @@ const { registerSchedules, SCHEDULE_KIND, SCHEDULED_PROMPT_KIND } = await import
 async function stubbed(inMs) {
 	const now = Date.now();
 	const record = { id: "s1", owner: "session-1", cron: "* * * * *", recurring: false, prompt: "p", by: "user", zone: Intl.DateTimeFormat().resolvedOptions().timeZone, createdAt: now, next: now + inMs };
-	const stub = fakePi({ entries: [{ type: "message", message: { role: "user" } }, { type: "custom", customType: SCHEDULE_KIND, data: record }] });
+	const stub = fakePi({ sessionId: "session-1", entries: [{ type: "message", message: { role: "user" } }, { type: "custom", customType: SCHEDULE_KIND, data: record }] });
 	const list = registerSchedules(stub.pi, { child: () => false });
 	await stub.emit("session_start", { reason: "startup" });
 	const fired = () => stub.sent.filter((each) => each.message.customType === SCHEDULED_PROMPT_KIND).length;
@@ -502,6 +502,17 @@ test("a schedule due during a manual compaction waits for it without spinning th
 	stub.state.idle = true;
 	await stub.emit("session_compact_failed");
 	assert.equal(stub.fired(), 1, "the compaction's end sends it");
+	stub.list.closing();
+});
+
+test("a schedule due during a /tree summary goes out when the tree move ends", async () => {
+	const stub = await stubbed(20);
+	stub.state.idle = false; // summarizing the branch: not idle, no run
+	await sleep(80);
+	assert.equal(stub.fired(), 0);
+	stub.state.idle = true;
+	await stub.emit("session_tree");
+	assert.equal(stub.fired(), 1);
 	stub.list.closing();
 });
 

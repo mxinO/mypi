@@ -58,6 +58,8 @@ const SendParams = Type.Object({
 });
 const SEND_WAIT = 10;
 const SEND_WAIT_MAX = 60;
+/** While notifications are held for a compaction or tree summary, how often Pi is checked for idle. */
+const HELD_CHECK_MS = 1000;
 
 const IdParams = Type.Object({ id: Type.String({ description: "The background command's, subagent's or schedule's id." }) });
 
@@ -78,9 +80,15 @@ export default function (pi: ExtensionAPI) {
 	const quiet = new Set<string>();
 	// A run is going: from agent_start to agent_settled.
 	let running = false;
-	// Notifications that came during a compaction outside a run, where one that starts a run would start
-	// it beside the compaction: sent when the compaction ends (or re-sent when the next run settles).
+	// Notifications that came during a compaction or a /tree summary outside a run, where one that starts
+	// a run would start it beside them: sent when they end (or re-sent when the next run settles). A
+	// cancelled or failed tree summary emits nothing, so a check also runs while any are held.
 	const held = new Set<string>();
+	let heldCheck: NodeJS.Timeout | undefined;
+	const stopHeldCheck = () => {
+		clearInterval(heldCheck);
+		heldCheck = undefined;
+	};
 
 	const send = (note: Note, triggerTurn: boolean, details: object = {}) =>
 		pi.sendMessage({ customType: KIND, content: note.text, display: NOTE_SHOWN, details: { key: note.key, ...details } }, { deliverAs: "followUp", triggerTurn });
@@ -110,6 +118,10 @@ export default function (pi: ExtensionAPI) {
 			pending.set(note.key, { note, tries: 0 });
 			if (hub.ctx && !hub.ctx.isIdle() && !running) {
 				held.add(note.key);
+				if (!heldCheck) {
+					heldCheck = setInterval(() => sendHeld(), HELD_CHECK_MS);
+					heldCheck.unref();
+				}
 				return;
 			}
 			send(note, true);
@@ -189,6 +201,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
+		stopHeldCheck();
 		childWaits.delete(hub.owner);
 		if (onInterrupt) process.off("SIGINT", onInterrupt);
 		onInterrupt = undefined;
@@ -222,6 +235,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_settled", (event, ctx) => {
 		running = false;
 		held.clear();
+		stopHeldCheck();
 		const entries = [...pending.values()];
 		entries.forEach((entry, index) => {
 			entry.tries++;
@@ -231,12 +245,13 @@ export default function (pi: ExtensionAPI) {
 			if (added?.details?.key === entry.note.key) confirmed(added.details);
 		});
 	});
-	// Sends what a compaction held; Pi is still compacting while session_compact runs. All but the last
-	// are added at once, without a run, as above.
-	const sendHeld = () => {
+	// Sends what a compaction or tree summary held, once Pi is idle (it is still compacting while
+	// session_compact runs). All but the last are added at once, without a run, as above.
+	function sendHeld() {
+		if (!held.size || !hub.ctx || !hub.ctx.isIdle() || running) return;
 		const entries = [...held].map((key) => pending.get(key)).filter((entry) => entry !== undefined);
 		held.clear();
-		if (!hub.ctx || !hub.ctx.isIdle()) return;
+		stopHeldCheck();
 		const sessionManager = hub.ctx.sessionManager;
 		entries.forEach((entry, index) => {
 			const triggerTurn = index === entries.length - 1;
@@ -244,9 +259,10 @@ export default function (pi: ExtensionAPI) {
 			const added = triggerTurn ? undefined : appended(sessionManager, KIND);
 			if (added?.details?.key === entry.note.key) confirmed(added.details);
 		});
-	};
+	}
 	pi.on("session_compact", () => void setTimeout(sendHeld, 0));
 	pi.on("session_compact_failed", () => sendHeld());
+	pi.on("session_tree", () => sendHeld());
 	// The note after a compaction. It reads goals when a compaction happens, after registration finishes.
 	// Compaction keeps Pi's queue, so notifications waiting in it are not sent again here.
 	registerCompactionNote(pi, () => ({

@@ -39,10 +39,14 @@ const LAP_RUNS = process.env.MYPI_GOAL_LAP_RUNS === "1";
 const START_MS = 10_000;
 /**
  * How soon after an aborted run a command's own event shows the abort was the command's, not Esc. Pi
- * emits it right after the abort settles (a shutdown is timed from its first handler); an Esc followed
- * by a command the user typed takes longer than this.
+ * gives no other sign: Esc and a command abort alike. Only /compact and the shutdown paths abort a run
+ * (a switch, /new and /fork emit their own event before it, so their teardown's session_shutdown
+ * counts; /tree refuses during a run). Between the run's agent_settled and session_before_compact Pi
+ * only runs the other settle handlers, its deferred actions and prepareCompaction, in memory with no
+ * network: milliseconds, even for a large session. A shutdown is timed from its first handler. Esc
+ * and then typing "/compact" and Enter takes over a second.
  */
-const COMMAND_ABORT_MS = 200;
+const COMMAND_ABORT_MS = 1000;
 
 const CreateParams = Type.Object({
 	objective: Type.String({ description: OBJECTIVE_DESCRIPTION }),
