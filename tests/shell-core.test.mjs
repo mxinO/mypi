@@ -184,6 +184,17 @@ test("a restart keeps only the latest 100 finished commands, and ids still conti
 	assert.equal(h.shells.nextId(), "b20001");
 });
 
+test("a new command never takes an output file another Pi on the session made", () => {
+	const h = harness();
+	const folder = mkdtempSync(join(dir, "claim-"));
+	writeFileSync(join(folder, "b1.log"), "another Pi's output\n");
+	const first = h.shells.claim(folder);
+	assert.deepEqual(first, { id: "b2", file: join(folder, "b2.log") });
+	assert.equal(readFileSync(first.file, "utf8"), "", "made now, empty");
+	assert.equal(readFileSync(join(folder, "b1.log"), "utf8"), "another Pi's output\n");
+	assert.equal(h.shells.claim(folder).id, "b3", "a claimed id is not given out again");
+});
+
 test("shutdown stops running commands for a restart notice and refuses new ones", async () => {
 	const h = harness();
 	h.start("server");

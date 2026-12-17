@@ -484,6 +484,25 @@ export class Shells {
 		return `b${this.top + 1}`;
 	}
 
+	/**
+	 * A new id with its output file in `dir`, made now. Another Pi on the same session (a second
+	 * window) shares the folder and counts ids on its own; an id whose file exists is passed over,
+	 * so two commands never write into one file or share a terminal's input.
+	 */
+	claim(dir: string): { id: string; file: string } {
+		for (;;) {
+			const id = this.nextId();
+			this.top++;
+			const file = join(dir, `${id}.log`);
+			try {
+				closeSync(openSync(file, "wx", 0o600));
+				return { id, file };
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			}
+		}
+	}
+
 	get(id: string): ShellRecord | undefined {
 		return this.live.get(id)?.record;
 	}

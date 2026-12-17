@@ -328,7 +328,8 @@ and `/tasks`.
   again. mypi does not look for or kill survivors: a process id can be reused, and the session
   may be open in another Pi.
 - **Output** is written as it arrives to `$TMPDIR/mypi-<uid>/<session id>/b<N>.log` (the parent
-  must be a private directory of this user, or nothing starts): it serves this run, so it is left to
+  must be a private directory of this user, or nothing starts; the file is made exclusively, so a
+  second Pi on the same session takes the next free id instead of writing into another's file): it serves this run, so it is left to
   the system's temporary-file cleanup, like Claude Code's; as a temporary directory in memory is
   cleared only at a reboot, the first session a Pi starts also removes other sessions' folders in
   which nothing changed for 7 days. It is cleaned of terminal escapes, a
