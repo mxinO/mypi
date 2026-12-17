@@ -1,7 +1,7 @@
 // The pure helpers of the subagent extension.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cliPath, cut, dedupe, firstMessage, forkSeed, forkTask, KIND, leadNote, notes, REPORT_LIMIT, slots, subagentModels } from "../extensions/agent-helpers.ts";
+import { cliPath, cut, dedupe, firstMessage, forkSeed, forkStart, forkTask, KIND, leadNote, notes, REPORT_LIMIT, slots, subagentModels } from "../extensions/agent-helpers.ts";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -161,4 +161,13 @@ test("a child sharing its parent's prompt is told so at the start of its first m
 	assert.equal(firstMessage("TASK", false, "[LEAD]"), "[LEAD]\n\nTASK");
 	assert.equal(firstMessage("TASK", true, undefined), forkTask("TASK"));
 	assert.equal(firstMessage("TASK", false, undefined), "TASK");
+});
+
+test("a new fork whose starting conversation is gone fails instead of starting empty", () => {
+	const seed = [{ role: "user", content: "go" }];
+	assert.equal(forkStart(true, seed), seed);
+	assert.deepEqual(forkStart(false, undefined), []);
+	assert.throws(() => forkStart(true, undefined), {
+		message: "the conversation it was forked from was lost in a restart before it started; start a new subagent instead",
+	});
 });

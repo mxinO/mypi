@@ -32,7 +32,7 @@ import {
 import { contentText, declarationsEqual, getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Session } from "./agent-core.ts";
-import { childWaits, cliPath, forkSeed, KIND, LEAD_START, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
+import { childWaits, cliPath, forkSeed, forkStart, KIND, LEAD_START, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
 
 // The tools a child does not get: it cannot start subagents. Its own background commands it can list,
 // type into and stop.
@@ -430,6 +430,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 		if (!sessionManager && record.file && existsSync(record.file)) sessionManager = SessionManager.open(record.file, dirname(record.file));
 		if (!sessionManager) {
 			fresh = true;
+			const seed = forkStart(record.fork, seeds.get(record.id));
 			const dir = childDir();
 			if (dir) {
 				mkdirSync(dir, { recursive: true });
@@ -438,7 +439,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				sessionManager = SessionManager.inMemory(cwd);
 				memory.set(record.id, sessionManager);
 			}
-			for (const message of seeds.get(record.id) ?? []) sessionManager.appendMessage(message);
+			for (const message of seed) sessionManager.appendMessage(message);
 		}
 
 		// The runtime gives the child the CLI's lifecycle: dispose() aborts it, emits session_shutdown

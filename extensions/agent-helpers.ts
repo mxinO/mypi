@@ -168,6 +168,16 @@ export function firstMessage(task: string, fork: boolean | undefined, lead: stri
 	return fork ? forkTask(task) : task;
 }
 
+/**
+ * A new child's starting conversation: a fork's seed, which lives only in the parent's memory until the
+ * child's session holds it. A fork whose seed is gone (queued when the parent restarted) fails rather
+ * than run without the conversation its task refers to. The error is model-facing (notes.failed).
+ */
+export function forkStart(fork: boolean | undefined, seed: any[] | undefined): any[] {
+	if (fork && !seed) throw new Error("the conversation it was forked from was lost in a restart before it started; start a new subagent instead");
+	return seed ?? [];
+}
+
 export interface SubagentModel {
 	id: string;
 	note?: string;
