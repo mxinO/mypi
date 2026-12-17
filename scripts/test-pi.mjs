@@ -3,11 +3,11 @@
 //   npm run test:pi                  the latest Pi on npm
 //   npm run test:pi -- 1.11.0        a given version
 //   npm run test:pi -- 1.11.0 --live also the live tests (uses your models)
-// Pi is installed into a temporary prefix; the Pi on PATH is not touched. Prints the breaking
+// Pi is installed into a prefix in your cache folder; the Pi on PATH is not touched. Prints the breaking
 // changes Pi lists since the version mypi is tested with, then runs the type check and the tests.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,7 +20,9 @@ const version = args.find((arg) => !arg.startsWith("--")) ??
 	execFileSync("npm", ["view", PI, "version"], { encoding: "utf8" }).trim();
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`not a Pi version: ${version}`);
 
-const prefix = join(tmpdir(), `mypi-pi-${version}`);
+// In the user's own cache, not a shared /tmp path another user could create first and fill with
+// a `pi` of their own, which would then run first on PATH.
+const prefix = join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "mypi", `pi-${version}`);
 const pkg = join(prefix, "lib", "node_modules", ...PI.split("/"));
 if (!existsSync(join(pkg, "package.json"))) {
 	console.log(`Installing Pi ${version} into ${prefix}`);
