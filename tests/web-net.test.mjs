@@ -150,3 +150,25 @@ test("Responses calls send the key, parse the stream and keep the key out of err
 		return true;
 	});
 });
+
+test("Responses calls follow no redirect, and hide the key and provider header values past the error cut", async () => {
+	let reached = false;
+	routes.set("/elsewhere", (_request, response) => {
+		reached = true;
+		response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "completed", output: [] }));
+	});
+	routes.set("/v1/responses", (_request, response) => response.writeHead(307, { location: `${base}/elsewhere` }).end());
+	await assert.rejects(postResponses({}, { endpoint: `${base}/v1`, key: "test-key-ABCDEF-1" }));
+	assert.equal(reached, false);
+	// The key starts just before the 300-character cut, so cutting first would leave its head behind.
+	routes.set("/v1/responses", (request, response) => response.writeHead(400).end(`${"e".repeat(295)}${request.headers.authorization.slice(7)}`));
+	await assert.rejects(postResponses({}, { endpoint: `${base}/v1`, key: "test-key-ABCDEF-1" }), (error) => {
+		assert.doesNotMatch(error.message, /test-k/);
+		return true;
+	});
+	routes.set("/v1/responses", (request, response) => response.writeHead(400).end(`bad header ${request.headers["x-api-key"]}`));
+	await assert.rejects(postResponses({}, { endpoint: `${base}/v1`, key: "test-key-ABCDEF-1", headers: { "x-api-key": "header-secret-XYZ" } }), (error) => {
+		assert.match(error.message, /HTTP 400: bad header \[key\]$/);
+		return true;
+	});
+});
