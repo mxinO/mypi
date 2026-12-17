@@ -35,6 +35,16 @@ test("backspace works on code points, and other escapes and controls are removed
 	assert.equal(clean("\x1b[1;31mred\x1b[0m \x1b]0;title\x07ok\x1b(B\x07\n"), "red ok\n");
 });
 
+test("a cursor moved far right costs no more than a full line", () => {
+	// A column is not trusted: ESC[999999999G used to pad the line out to it and freeze the process.
+	const started = Date.now();
+	const log = clean("a\x1b[999999999Gb\n", "x\x1b[999999C\x1b[999999Cy\n", `${" ".repeat(200_000)}z\n`);
+	assert.ok(Date.now() - started < 2000, `${Date.now() - started}ms`);
+	const lines = log.split("\n");
+	assert.ok(lines.every((line) => line.length <= 4097), "no line grows past the limit");
+	assert.match(log, /^a +b\n/);
+});
+
 test("escape sequences split across chunks are removed", () => {
 	assert.equal(clean("a\x1b", "[31mb\x1b[", "0m\x1b]0;ti", "tle\x1b", "\\c\n"), "abc\n");
 });
@@ -119,6 +129,31 @@ test("results show unread output once, without the echo of typed text", () => {
 	t.term.typed("\x03");
 	t.term.push("^C\r\n");
 	assert.equal(t.term.take().text, "^C\n");
+});
+
+test("a secret printed in pieces across a quiet pause is still hidden", () => {
+	const t = term();
+	t.term.push("Code: ");
+	t.term.typed("ABCDEF\n", true);
+	t.term.push("ABCDEF\r\nYou typed: ABC");
+	t.term.flush(true); // the quiet flush
+	const first = t.term.take().text;
+	t.term.push("DEF\r\n");
+	t.term.flush(true);
+	const second = t.term.take().text;
+	assert.equal(t.log, "Code: \nYou typed: [user input hidden]\n");
+	assert.doesNotMatch(first + second, /ABC|DEF/);
+	assert.equal(first + second, "Code: \nYou typed: [user input hidden]\n");
+	// What only looks like the start of a secret is written once the line goes on.
+	t.term.push("AB");
+	t.term.flush(true);
+	assert.equal(t.term.peek(), "");
+	t.term.push("X\r\n");
+	assert.equal(t.term.take().text, "ABX\n");
+	// The final flush writes everything.
+	t.term.push("ABC");
+	t.term.flush();
+	assert.match(t.log, /ABC$/);
 });
 
 test("a secret's echo is left out of the log too, even when it comes in pieces", () => {

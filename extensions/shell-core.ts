@@ -285,7 +285,7 @@ export class Output {
 		if (!text) return;
 		this.term.push(text);
 		clearTimeout(this.quiet);
-		this.quiet = setTimeout(() => this.term?.flush(), QUIET_MS);
+		this.quiet = setTimeout(() => this.term?.flush(true), QUIET_MS);
 	}
 
 	private append(text: string) {
