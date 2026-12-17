@@ -105,3 +105,25 @@ test("an edit that ran beside a read of the same file is not undone by the read'
 	versions.sawRead(file, start);
 	assert.equal(versions.check(file, "edit"), undefined);
 });
+
+test("a write beside another change of the same file in one batch is refused until that one ends", () => {
+	const versions = new FileVersions();
+	const file = join(dir, "batch.txt");
+	// A new file: both writes would pass the read check, and the second would undo the first.
+	assert.equal(versions.check(file, "write", "w1"), undefined);
+	assert.equal(versions.check(file, "write", "w2"), guardTexts.changed(file));
+	versions.ended("w1");
+	assert.equal(versions.check(file, "write", "w3"), undefined);
+	versions.ended("w3");
+	// An existing file read once: an edit and a write, either way round.
+	writeFileSync(file, "one\n");
+	versions.saw(file);
+	assert.equal(versions.check(file, "edit", "e1"), undefined);
+	assert.equal(versions.check(file, "write", "w4"), guardTexts.changed(file));
+	assert.equal(versions.check(file, "edit", "e2"), undefined, "edits beside edits run in turn");
+	versions.ended();
+	assert.equal(versions.check(file, "write", "w5"), undefined);
+	assert.equal(versions.check(file, "edit", "e3"), guardTexts.changed(file));
+	// Another file is not held.
+	assert.equal(versions.check(join(dir, "other.txt"), "write", "w6"), undefined);
+});

@@ -154,9 +154,8 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 				// is prepared here, once its id is known.
 				// A foreground command moved to the background keeps the file it was writing (`output`).
 				const adopt = (abort: () => void, terminal?: (dir: string, id: string) => TtyRun, output?: Output) => {
-					const id = shells.nextId();
 					const dir = outputDir(ctx);
-					const file = output?.file ?? join(dir, `${id}.log`);
+					const { id, file } = output ? { id: shells.nextId(), file: output.file } : shells.claim(dir);
 					const run = terminal?.(dir, id);
 					try {
 						shells.start({ id, command: input.command, file, owner: owner() }, () => (run?.kill(), abort()), run?.input, output);
@@ -191,7 +190,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 							return Promise.resolve({ exitCode: 0 });
 						}
 						// A timeout is the model's own limit: such a command stays in the foreground.
-						if (options.timeout !== undefined) return local.exec(command, cwd, { ...options, onData: (data) => (capture.write(data), options.onData(data)) });
+						if (options.timeout !== undefined) return local.exec(command, cwd, { ...options, onData: (data) => capture.forward(data, options.onData) });
 						return foreground(command, cwd, options);
 					},
 				};
@@ -204,8 +203,7 @@ export function shellTool(pi: ExtensionAPI, shells: Shells, owner: () => string)
 					let moved: string | undefined;
 					const onData = (data: Buffer) => {
 						if (moved) return shells.write(moved, data);
-						options.onData(data);
-						capture.write(data);
+						capture.forward(data, options.onData);
 					};
 					const run = local.exec(command, cwd, { ...options, signal: controller.signal, onData });
 					let settled = false;

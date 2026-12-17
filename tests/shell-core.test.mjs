@@ -169,6 +169,32 @@ test("a restart reports commands that were running, once, and ids continue", () 
 	assert.equal(h.shells.nextId(), "b3");
 });
 
+test("a restart keeps only the latest 100 finished commands, and ids still continue", () => {
+	const h = harness();
+	const saved = [];
+	for (let index = 1; index <= 20_000; index++) {
+		saved.push({ id: `b${index}`, label: "x", command: "x", status: "done", owner: "s1", file: `/f${index}`, exitCode: 0 });
+	}
+	saved[0] = { ...saved[0], status: "running" };
+	const toReport = h.shells.restore(saved);
+	assert.deepEqual(toReport.map((record) => record.id), ["b1"]);
+	const ids = h.shells.list().map((record) => record.id);
+	assert.equal(ids.length, 101, "the 100 newest, and the one whose report is owed");
+	assert.equal(ids.at(-1), "b20000");
+	assert.equal(h.shells.nextId(), "b20001");
+});
+
+test("a new command never takes an output file another Pi on the session made", () => {
+	const h = harness();
+	const folder = mkdtempSync(join(dir, "claim-"));
+	writeFileSync(join(folder, "b1.log"), "another Pi's output\n");
+	const first = h.shells.claim(folder);
+	assert.deepEqual(first, { id: "b2", file: join(folder, "b2.log") });
+	assert.equal(readFileSync(first.file, "utf8"), "", "made now, empty");
+	assert.equal(readFileSync(join(folder, "b1.log"), "utf8"), "another Pi's output\n");
+	assert.equal(h.shells.claim(folder).id, "b3", "a claimed id is not given out again");
+});
+
 test("shutdown stops running commands for a restart notice and refuses new ones", async () => {
 	const h = harness();
 	h.start("server");
@@ -298,14 +324,19 @@ test("a long result keeps its first and last lines from mypi's file, with the mi
 	assert.ok(partial.endsWith(`\n\n[Bytes 8193-191808 of 200000 omitted above. Full output: ${long.path}]\n\nCommand aborted`), partial.slice(-120));
 });
 
-test("output past the file's 20MB keeps its real end, from memory, and says what the file holds", async () => {
+test("output past the file's 20MB keeps its real end, from memory, says what the file holds, and stops feeding Pi's copy", async () => {
 	const line = `${"y".repeat(99)}\n`;
 	const count = Math.ceil((OUTPUT_LIMIT + 1024 * 1024) / line.length);
 	const path = join(dir, `big-${process.hrtime.bigint()}.log`);
 	const c = new Capture(() => path);
 	const chunk = Buffer.from(line.repeat(10_000));
-	for (let i = 0; i < count / 10_000; i++) c.write(chunk);
-	c.write(Buffer.from("THE-END\n"));
+	// What Pi is passed for its own copy, which has no cap of its own.
+	let toPi = 0;
+	const pi = (data) => (toPi += data.length);
+	for (let i = 0; i < count / 10_000; i++) c.forward(chunk, pi);
+	c.forward(Buffer.from("THE-END\n"), pi);
+	assert.ok(toPi <= OUTPUT_LIMIT + chunk.length, `${toPi} bytes reached Pi`);
+	assert.ok(toPi >= OUTPUT_LIMIT - chunk.length, "Pi's copy is fed until the cap");
 	const total = Math.ceil(count / 10_000) * 10_000 + 1;
 	const { text, cut } = await c.result("...\n\nCommand exited with code 2", "Command exited with code 2");
 	assert.ok(text.startsWith(line), text.slice(0, 120));

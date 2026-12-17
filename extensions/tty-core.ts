@@ -79,11 +79,12 @@ export class LineCleaner {
 		return this.line.slice(this.flushed).join("");
 	}
 
-	/** Writes the unfinished line, if any. */
-	flush(): string {
-		const out = this.pending();
-		if (this.dirty && !this.line.length) return out;
-		this.flushed = this.line.length;
+	/** Writes the unfinished line, if any, but for its last `keep` code points. */
+	flush(keep = 0): string {
+		if (this.dirty && !this.line.length) return "";
+		const upTo = this.line.length - Math.min(keep, this.line.length - (this.dirty ? 0 : this.flushed));
+		const out = this.dirty ? `\n${this.line.slice(0, upTo).join("")}` : this.line.slice(this.flushed, upTo).join("");
+		this.flushed = upTo;
 		this.dirty = false;
 		return out;
 	}
@@ -114,10 +115,18 @@ export class LineCleaner {
 		} else if (final === "G") this.col = Math.max(0, (Number.isNaN(n) ? 1 : n) - 1);
 		else if (final === "D") this.col = Math.max(0, this.col - (Number.isNaN(n) || n < 1 ? 1 : n));
 		else if (final === "C") this.col += Number.isNaN(n) || n < 1 ? 1 : n;
+		// A program's column is not trusted: `ESC[999999999G` would have the next character pad the line
+		// out to it, one array slot at a time, and freeze the process.
+		this.col = Math.min(this.col, LINE_MAX);
 	}
 
 	private commit(): string {
-		const whole = this.line.join("").replace(/ +$/, "");
+		// Trailing spaces dropped by a scan from the end: `/ +$/` is quadratic on a long run of spaces
+		// followed by anything else.
+		const joined = this.line.join("");
+		let end = joined.length;
+		while (end > 0 && joined[end - 1] === " ") end--;
+		const whole = joined.slice(0, end);
 		let out: string;
 		if (this.dirty) out = whole ? `\n${whole}\n` : "\n";
 		else out = `${[...whole].slice(this.flushed).join("")}\n`;
@@ -273,8 +282,12 @@ export class Term {
 		this.changed();
 	}
 
-	flush() {
-		this.commit(this.cleaner.flush());
+	/**
+	 * Writes the unfinished line. With `hold`, an end that may begin a secret is kept back, so a
+	 * secret printed in pieces across a quiet pause is still matched whole.
+	 */
+	flush(hold = false) {
+		this.commit(this.cleaner.flush(hold ? [...this.held(this.cleaner.pending())].length : 0));
 	}
 
 	/** Marks typed text, whose echo is then left out of results (and of the log, for a secret). */
@@ -296,7 +309,7 @@ export class Term {
 
 	/** Takes the unread output, which then counts as read: call only when it goes to the model. */
 	take(): { text: string; cut: boolean } {
-		this.flush();
+		this.flush(true);
 		const { text, cut } = lastOf(this.unread());
 		const result = { text, cut: cut || this.lost };
 		this.mark = this.end;
@@ -358,7 +371,9 @@ export class Term {
 	/** The unread output, the current line included, without the echo of typed text. */
 	private unread(): string {
 		// The logged text was redacted when it was committed; only the unfinished line is not yet.
-		const view = this.text.slice(this.mark - this.base) + this.redact(this.cleaner.pending());
+		const pending = this.redact(this.cleaner.pending());
+		const held = this.held(pending);
+		const view = this.text.slice(this.mark - this.base) + pending.slice(0, pending.length - held.length);
 		if (!this.echo) return view;
 		const at = Math.max(0, this.echo.at - this.mark);
 		const after = view.slice(at);
@@ -380,6 +395,20 @@ export class Term {
 		this.sink(out);
 		this.text += out;
 		this.trim();
+	}
+
+	/** The longest end of `text` that is a proper start of a secret. */
+	private held(text: string): string {
+		let held = "";
+		for (const secret of this.secrets) {
+			for (let n = Math.min(secret.length - 1, text.length); n > held.length; n--) {
+				if (text.endsWith(secret.slice(0, n))) {
+					held = secret.slice(0, n);
+					break;
+				}
+			}
+		}
+		return held;
 	}
 
 	private redact(text: string): string {

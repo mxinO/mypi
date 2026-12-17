@@ -126,6 +126,28 @@ test("forced rm behind more wrappers, a remote shell or eval is blocked", () => 
 	}
 });
 
+test("forced rm the Codex review found unblocked is blocked", () => {
+	for (const script of [
+		"rm &>/dev/null -f x",
+		"rm &>>log -rf x",
+		"bash -Ec \"rm -f x\"",
+		"sh -xEc 'rm -rf x'",
+		"env -S rm -f x",
+		"env -S 'rm -f' x",
+		"env --split-string=rm -f x",
+		"env -S 'sh -c' 'rm -rf x'",
+		"env -S'rm -f' x",
+		"env -iS'rm -f' x",
+		"env -S \"bash -c\" \"rm -rf x\"",
+		"echo $((1 + $(rm -f x; echo 2)))",
+		"(( n = $(rm -rf x; echo 1) ))",
+		"cat <<EOF\n$((1 + `rm -f x`))\nEOF",
+	]) assert.equal(hasForcedRm(script), true, JSON.stringify(script));
+	for (const script of ["ls &>/dev/null -f x", "bash -C ./x.sh", "env -S 'ls -f' x", "env -S echo 'rm -f x'", "env -S echo \"it's rm -f\"", "echo $((1 + $(echo 2)))"]) {
+		assert.equal(hasForcedRm(script), false, script);
+	}
+});
+
 test("text that only mentions rm -rf is allowed", () => {
 	for (const script of [
 		"git commit -m \"$(cat <<'EOF'\nDrop the rm -rf (it's unsafe)\nEOF\n)\"",

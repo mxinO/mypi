@@ -220,7 +220,8 @@ Six small gaps, each closed as the references close it:
   model last read or wrote it (device, inode, size and modification time, as Pi's own
   `getFileRevision`), so an edit from a stale view does not undo someone else's change. A read's
   version is taken before it runs, so a change made meanwhile is not taken as read. A new file
-  needs no read. Each session keeps its own record in memory, so a file a subagent changed is
+  needs no read. A `write` beside another change of the same file in one batch (each passed the
+  check before either ran) is refused until that one ends; edits beside edits apply in turn. Each session keeps its own record in memory, so a file a subagent changed is
   read again, and so is every file after `/resume` or a subagent's next run.
 - **Shell functions** (`extensions/shell-snapshot.ts`): Pi runs `bash -c`, which reads no startup
   file, so `conda activate` or `module load` fail. Like Codex's shell snapshot, the functions of
@@ -313,8 +314,8 @@ and `/tasks`.
 - **mypi owns every output file.** Output passes through mypi on its way to Pi, so a foreground
   command's output past 16KB or 2000 lines goes to mypi's file, through the same writer as a
   background command's: cleaned of terminal escapes, stopped at 20MB while the command runs on. The
-  cut is made from that file; Pi's own copy (made past 50KB) is removed, and Pi's TUI names mypi's
-  file. A command moved to the background keeps the same file, so each command has one. If mypi's
+  cut is made from that file; Pi's own copy (made past 50KB) is fed only until mypi's file is full,
+  so it is never larger, and is removed; Pi's TUI names mypi's file. A command moved to the background keeps the same file, so each command has one. If mypi's
   file cannot be written, Pi's own result stands.
 - **Every end is reported once** (`extensions/shell-core.ts`, Pi-free and unit-tested): exit code,
   timeout, failure to start, or a stop by the user (`/tasks stop`), as a `mypi-agent` message
@@ -328,7 +329,8 @@ and `/tasks`.
   again. mypi does not look for or kill survivors: a process id can be reused, and the session
   may be open in another Pi.
 - **Output** is written as it arrives to `$TMPDIR/mypi-<uid>/<session id>/b<N>.log` (the parent
-  must be a private directory of this user, or nothing starts): it serves this run, so it is left to
+  must be a private directory of this user, or nothing starts; the file is made exclusively, so a
+  second Pi on the same session takes the next free id instead of writing into another's file): it serves this run, so it is left to
   the system's temporary-file cleanup, like Claude Code's; as a temporary directory in memory is
   cleared only at a reboot, the first session a Pi starts also removes other sessions' folders in
   which nothing changed for 7 days. It is cleaned of terminal escapes, a
@@ -551,7 +553,7 @@ Pi's own command does.
 ## Upgrading Pi
 
 mypi carries no copy of Pi, so a Pi upgrade needs no reinstall; it needs a check that mypi still
-works on it. `npm run test:pi -- <version>` installs that Pi into a temporary prefix (the Pi on
+works on it. `npm run test:pi -- <version>` installs that Pi into a prefix under `~/.cache/mypi` (the Pi on
 `PATH` is untouched), prints the breaking changes Pi lists since `engines.pi`, and runs the type
 check and offline tests on it; `--live` adds the live tests, which catch behaviour changes. When it
 passes, upgrade Pi and raise `engines.pi`.

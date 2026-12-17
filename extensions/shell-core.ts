@@ -131,6 +131,15 @@ export class Capture {
 		if (this.bytes > CAP_BYTES || this.newlines + (this.partial ? 1 : 0) > CAP_LINES) this.open();
 	}
 
+	/**
+	 * Takes a chunk and passes it on to Pi (`onData`, which keeps its own copy in a file) until
+	 * mypi's file is full: past that, Pi's copy would grow without limit. The result is mypi's.
+	 */
+	forward(data: Buffer, onData: (data: Buffer) => void) {
+		this.write(data);
+		if (!this.output?.capped) onData(data);
+	}
+
 	/** The output's file, made now if it was not yet; nothing if it cannot be made. */
 	open(): Output | undefined {
 		if (this.output || this.failed) return this.output;
@@ -285,7 +294,7 @@ export class Output {
 		if (!text) return;
 		this.term.push(text);
 		clearTimeout(this.quiet);
-		this.quiet = setTimeout(() => this.term?.flush(), QUIET_MS);
+		this.quiet = setTimeout(() => this.term?.flush(true), QUIET_MS);
 	}
 
 	private append(text: string) {
@@ -429,6 +438,8 @@ export class Shells {
 	private readonly live = new Map<string, Live>();
 	private readonly backend: ShellBackend;
 	private closed = false;
+	/** The highest id number seen, so a forgotten command's id is not given out again. */
+	private top = 0;
 	// Resolves when shutdown starts.
 	private shuttingDown: Promise<void>;
 	private close!: () => void;
@@ -450,7 +461,10 @@ export class Shells {
 				this.persist(record);
 			}
 			this.live.set(record.id, { record, readers: 0 });
+			this.top = Math.max(this.top, Number(record.id.slice(1)) || 0);
 		}
+		// A long session's saved commands are held to the same limit as new ones.
+		this.forget();
 		return records.filter((record) => record.restartNotice || record.undelivered);
 	}
 
@@ -466,8 +480,27 @@ export class Shells {
 	}
 
 	nextId(): string {
-		const used = [...this.live.keys()].map((id) => Number(id.slice(1)) || 0);
-		return `b${Math.max(0, ...used) + 1}`;
+		for (const id of this.live.keys()) this.top = Math.max(this.top, Number(id.slice(1)) || 0);
+		return `b${this.top + 1}`;
+	}
+
+	/**
+	 * A new id with its output file in `dir`, made now. Another Pi on the same session (a second
+	 * window) shares the folder and counts ids on its own; an id whose file exists is passed over,
+	 * so two commands never write into one file or share a terminal's input.
+	 */
+	claim(dir: string): { id: string; file: string } {
+		for (;;) {
+			const id = this.nextId();
+			this.top++;
+			const file = join(dir, `${id}.log`);
+			try {
+				closeSync(openSync(file, "wx", 0o600));
+				return { id, file };
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			}
+		}
 	}
 
 	get(id: string): ShellRecord | undefined {
