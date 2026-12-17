@@ -254,6 +254,7 @@ export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean): 
 /** `messages` with the pinned initial system message replaced, or undefined when nothing changes. */
 export function swapPrefix(messages: any[], prefix: Prefix): any[] | undefined {
 	if (prefix.disabled || prefix.marker === undefined) return undefined;
+	// By timestamp alone: no two system messages of one session are expected to share a millisecond.
 	const at = messages.findIndex((message) => isSystem(message) && message.timestamp === prefix.marker);
 	if (at === -1) return undefined;
 	const swapped = [...messages.slice(0, at), ...prefix.replacement, ...messages.slice(at + 1)];
@@ -407,14 +408,18 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 		});
 		// A new child on its parent's model shares the parent's prefix if the parent declares every tool
 		// it has; its note then also leads its first message, which names the declared tools it lacks.
+		// Not in a worktree: the parent's prompt names the parent's directory, where edits must not go.
 		let lead: string | undefined;
 		const plan = plans.get(record.id);
-		if (fresh && plan && plan.model === record.model) {
+		if (fresh && plan && plan.model === record.model && !record.worktree) {
 			const declared = getCurrentTools(plan.replacement.length ? plan.replacement : (seeds.get(record.id) ?? []).filter(isSystem)).map((tool) => tool.name);
 			const own = session.getActiveToolNames();
 			if (declared.length && own.every((tool) => declared.includes(tool))) {
 				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), replacement: plan.replacement } satisfies Prefix);
-				lead = leadNote(childNote(record), declared.filter((tool) => !own.includes(tool)));
+				// MCP tools register after this (they would be listed though the child gets them); a declared
+				// MCP tool the child lacks fails like any other.
+				const unavailable = declared.filter((tool) => !own.includes(tool) && !tool.startsWith("mcp__"));
+				lead = leadNote(record.fork, childNote({ ...record, fork: undefined }), unavailable);
 			}
 		}
 		const file = sessionManager.getSessionFile();
@@ -558,8 +563,10 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					));
 				const own = toolCtx.model ? `${toolCtx.model.provider}/${toolCtx.model.id}` : undefined;
 				const model = params.model ?? own;
-				// A prompt forced by an extension replaces the system messages in the parent's requests.
-				if (hub.system?.length && toolCtx.getSystemPrompt() === getCurrentSystemPrompt(hub.system)) {
+				// A prompt forced by an extension replaces the system messages in the parent's requests, and
+				// codemode's "only" mode leaves declarations out of them; neither is shared.
+				const hidden = (pi.getSettings() as any).codemode?.mode === "only";
+				if (hub.system?.length && !hidden && toolCtx.getSystemPrompt() === getCurrentSystemPrompt(hub.system)) {
 					plans.set(id, { model: own, replacement: params.fork ? [] : structuredClone(hub.system) });
 				}
 				agents.start({

@@ -185,7 +185,7 @@ test("a subagent has mypi's guards and output file, and waits for its background
 	const names = first.tools.map((tool) => tool.function?.name ?? tool.name);
 	// It declares its parent's tools (for the prompt cache); its first message names those it lacks.
 	assert.deepEqual(names, seen.parent[0].tools.map((tool) => tool.function?.name ?? tool.name));
-	assert.match(JSON.stringify(first.messages.at(-1)), /You cannot use these declared tools: agent, agent_send, goal_create, goal_update; calls to them fail\./);
+	assert.match(JSON.stringify(first.messages.at(-1)), /The tools agent, agent_send, goal_create and goal_update are listed but not available to you: any call to them fails, so do the work yourself\./);
 	for (const present of ["task_stop", "task_list", "task_send"]) assert.ok(names.includes(present), `${present} not in ${names}`);
 	const long = lastToolResult(seen.child[1]);
 	const saved = /\n5000\n\n\[Lines 1001-4000 of 5000 omitted above\. Full output: (\S+\/bash-[0-9a-f]{16}\.log)\]$/.exec(long)?.[1];
@@ -291,7 +291,7 @@ test("a read-only subagent has no edit or write tool and is told so, also when c
 	for (const request of seen.child) {
 		const first = JSON.stringify(request.messages.find((message) => message.role === "user")?.content ?? "");
 		assert.ok(first.includes("You are read-only: you have no edit or write tool."), "told it is read-only");
-		assert.ok(first.includes("You cannot use these declared tools: edit, write, agent"), first);
+		assert.ok(first.includes("The tools edit, write, agent, agent_send, goal_create and goal_update are listed but not available to you"), first);
 	}
 	// The parent keeps its own.
 	const parentNames = seen.parent[0].tools.map((tool) => tool.function?.name ?? tool.name);

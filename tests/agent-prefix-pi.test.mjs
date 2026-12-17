@@ -22,6 +22,11 @@ const until = async (check, what, ms = 30_000) => {
 const text = (message) => (typeof message?.content === "string" ? message.content : (message?.content ?? []).map((part) => part.text ?? "").join(""));
 const names = (request) => request.tools.map((tool) => tool.function?.name ?? tool.name);
 const said = (requests, line) => requests.some((request) => JSON.stringify(request.messages).includes(line));
+const FRESH_LEAD =
+	"[Harness note. The system prompt above is shared with the agent that started you and was written for that agent. You are its subagent, so where this note and the system prompt differ, follow this note. You are a subagent: ";
+const FORK_LEAD =
+	"[Harness note. The conversation above belongs to another agent and is kept only for context; the system prompt was written for that agent too. You are its subagent, so where this note and the system prompt differ, follow this note. Any request above to use subagents was already met by starting you. You are a subagent: ";
+const NOTE_END = "End with a self-contained report: what you did, what you found, which files you changed, and anything left undone or uncertain.";
 const SUMMARY = (request) => request.messages.some((message) => text(message).includes("context summarization"));
 
 /**
@@ -89,9 +94,16 @@ test("a fork's first request starts with its parent's last request: system messa
 	samePrefix(child, parent, "fork");
 	assert.equal(JSON.stringify(child.messages.slice(0, parent.messages.length)), JSON.stringify(parent.messages), "the history differs");
 	const first = text(child.messages[parent.messages.length]);
-	assert.match(first, /You are a subagent/);
-	assert.match(first, /You cannot use these declared tools: agent, agent_send, goal_create, goal_update; calls to them fail\./);
-	assert.ok(first.endsWith("CHILD-FORK: do it."), first);
+	assert.ok(first.startsWith(FORK_LEAD), first);
+	assert.ok(
+		first.endsWith(
+			`${NOTE_END} Do only the task below, yourself. The tools agent, agent_send, goal_create and goal_update are listed but not available to you: any call to them fails.]\n\nCHILD-FORK: do it.`,
+		),
+		first,
+	);
+	// The fork sentence of the note is in its system prompt only, for after a compaction.
+	assert.ok(!first.includes("The conversation before your task is the other agent's"), first);
+	assert.ok(!first.includes("[The conversation above is another agent's"), first);
 });
 
 /** A repository with one commit. */
@@ -106,7 +118,7 @@ function repo(agent) {
 	return dir;
 }
 
-test("fresh, read-only and worktree children send their parent's system message and tools", async () => {
+test("fresh and read-only children send their parent's system message and tools; worktree children their own", async () => {
 	const { agent, seen } = await scripted(
 		[
 			() => ({ tool: "agent", args: { description: "fresh", prompt: "CHILD-FRESH: look." } }),
@@ -121,16 +133,26 @@ test("fresh, read-only and worktree children send their parent's system message 
 	await pi.request({ type: "get_state" }, 60_000);
 	await pi.prompt("go", 60_000);
 	await until(() => ["fresh", "reader", "tree"].every((label) => said(seen.parent, `(${label}) finished`)), "the children reported");
-	for (const marker of ["CHILD-FRESH", "CHILD-RO", "CHILD-WT"]) {
+	for (const [marker, tools] of [
+		["CHILD-FRESH", "agent, agent_send, goal_create and goal_update"],
+		["CHILD-RO", "edit, write, agent, agent_send, goal_create and goal_update"],
+	]) {
 		const [child] = seen[marker];
 		samePrefix(child, issuing(seen.parent, marker), marker);
 		assert.equal(child.messages.length, 2, `${marker}: ${child.messages.map((message) => message.role)}`);
 		const first = text(child.messages[1]);
-		assert.match(first, /^\[Note from the harness; where it differs from the system prompt, it takes precedence: You are a subagent/);
-		assert.ok(first.endsWith(`${marker}: look.`), first);
+		assert.ok(first.startsWith(FRESH_LEAD), first);
+		assert.ok(
+			first.endsWith(`${NOTE_END} The tools ${tools} are listed but not available to you: any call to them fails, so do the work yourself.]\n\n${marker}: look.`),
+			first,
+		);
 	}
-	assert.match(text(seen["CHILD-RO"][0].messages[1]), /You are read-only.*You cannot use these declared tools: edit, write, agent, agent_send/);
-	assert.match(text(seen["CHILD-WT"][0].messages[1]), /You work in the git worktree /);
+	assert.match(text(seen["CHILD-RO"][0].messages[1]), /You are read-only: you have no edit or write tool\./);
+	// The parent's prompt names the parent's directory: a worktree child keeps its own.
+	const [tree] = seen["CHILD-WT"];
+	assert.match(text(tree.messages[0]), /You work in the git worktree /);
+	assert.ok(!names(tree).includes("agent"), names(tree).join(","));
+	assert.equal(text(tree.messages[1]), "CHILD-WT: look.");
 });
 
 test("a child on another model sends its own system prompt and tools", async () => {
@@ -219,4 +241,38 @@ test("a fork whose seed is over the compaction threshold compacts and sends its 
 	assert.equal(child.messages[0].role, "system");
 	assert.match(text(child.messages[0]), /You are a subagent/);
 	assert.ok(!names(child).includes("agent"), names(child).join(","));
+});
+
+test("a fresh child's prefix is the parent's after a tool change in the parent's transcript", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ text: "hello" }), () => ({ tool: "agent", args: { description: "later", prompt: "CHILD-LATER: look." } }), () => ({ text: "started" })],
+		{ "CHILD-LATER": [() => ({ text: "looked" })] },
+	);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "tool-switch.ts")] });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	// A command runs no agent turn; the next request carries a later system message removing the tool.
+	await pi.request({ type: "prompt", message: "/drop-tool web_fetch" });
+	await pi.prompt("now start it", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (later) finished"), "the child reported");
+	const parent = issuing(seen.parent, "CHILD-LATER");
+	assert.ok(names(seen.parent[0]).includes("web_fetch") && !names(parent).includes("web_fetch"), "the parent's tools did not change");
+	samePrefix(seen["CHILD-LATER"][0], parent, "after a tool change");
+});
+
+test("with codemode's only mode set, a child sends its own prefix", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "coded", prompt: "CHILD-CODE: look." } }), () => ({ text: "started" })],
+		{ "CHILD-CODE": [() => ({ text: "looked" })] },
+		{ settings: { codemode: { mode: "only" } } },
+	);
+	const pi = startMypi({ agent });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (coded) finished"), "the child reported");
+	const [child] = seen["CHILD-CODE"];
+	assert.match(text(child.messages[0]), /You are a subagent/);
+	assert.equal(text(child.messages[1]), "CHILD-CODE: look.");
 });

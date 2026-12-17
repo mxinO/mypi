@@ -138,18 +138,26 @@ export const forkTask = (task: string) =>
 /** The custom entry type, in a child's session, of the prefix it shares with its parent (agent.ts). */
 export const PREFIX_KIND = "mypi-agent-prefix";
 
-// Not yet reviewed (see agent.ts's header). A child whose requests carry its parent's system prompt
-// and tools gets its note, and the declared tools it cannot use, at the start of its first message.
-/** The note at the start of such a child's first message. */
-export const leadNote = (note: string, unavailable: string[]) =>
-	`[Note from the harness; where it differs from the system prompt, it takes precedence: ${note}${
-		unavailable.length ? ` You cannot use these declared tools: ${unavailable.join(", ")}; calls to them fail.` : ""
-	}]`;
+// Reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with the same care. A child whose
+// requests carry its parent's system prompt and tools gets its note, and the declared tools it cannot
+// use, at the start of its first message.
+const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
-/** A new child's first message: the task, after the fork framing and the lead note when there is one. */
+/**
+ * The note leading such a child's first message. `note` is its subagent note; for a fork, without the
+ * fork sentence, which this note restates.
+ */
+export function leadNote(fork: boolean | undefined, note: string, unavailable: string[]): string {
+	const tools = unavailable.length ? ` The tools ${listed(unavailable)} are listed but not available to you: any call to them fails` : "";
+	return fork
+		? `[Harness note. The conversation above belongs to another agent and is kept only for context; the system prompt was written for that agent too. You are its subagent, so where this note and the system prompt differ, follow this note. Any request above to use subagents was already met by starting you. ${note} Do only the task below, yourself.${tools && `${tools}.`}]`
+		: `[Harness note. The system prompt above is shared with the agent that started you and was written for that agent. You are its subagent, so where this note and the system prompt differ, follow this note. ${note}${tools && `${tools}, so do the work yourself.`}]`;
+}
+
+/** A new child's first message: the lead note and the task when there is a lead, else the task (framed for a fork). */
 export function firstMessage(task: string, fork: boolean | undefined, lead: string | undefined): string {
-	const body = lead ? `${lead}\n\n${task}` : task;
-	return fork ? forkTask(body) : body;
+	if (lead) return `${lead}\n\n${task}`;
+	return fork ? forkTask(task) : task;
 }
 
 export interface SubagentModel {
