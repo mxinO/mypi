@@ -124,8 +124,9 @@ user typed it.
 - **While the session was closed:** on restore, a recurring schedule moves to its next future run
   (no catch-up run on resume); a one-shot that passed is removed and the user is told, not run.
 - **Expiry:** a one-shot is removed once delivered; a recurring schedule after 30 days, with a last
-  delivery that says so (Claude Code's limit, which bounds a forgotten schedule). A schedule whose
-  next run falls after its end is removed at the end, not kept waiting for that run.
+  delivery that says so (Claude Code's limit, which bounds a forgotten schedule). A recurring schedule
+  whose first run falls after its end is refused when made (the model is told to use a one-shot, or
+  a cron that runs within 30 days); one saved that way is removed at the end, not kept waiting.
 - **Time zone:** the local zone, recorded at creation; if the session is resumed in another zone,
   the user is told that its times now follow the new zone: a recurring schedule's next run moves
   to the new zone's clock, and a one-shot keeps the moment it was set for.

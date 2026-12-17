@@ -234,12 +234,26 @@ test("daylight saving: from inside the repeated hour, no past run comes back", (
 	assert.ok(seen.every((t, i) => i === 0 || t > seen[i - 1]));
 });
 
-test("a recurring schedule whose first run is past its end ends at its end", () => {
+test("a recurring schedule whose first run is past its end is refused", () => {
+	const h = harness();
+	assert.throws(() => h.add("0 9 29 2 *", true), {
+		message:
+			'"0 9 29 2 *" first runs Tue 2028-02-29 09:00, after a recurring schedule ends (30 days from now), so it would never run; nothing was created. If it fits what was asked, use recurring false for one run then, or a cron that runs within 30 days.',
+	});
+	assert.deepEqual(h.schedules.list(), []);
+	h.add("0 9 29 2 *", false); // a one-shot has no end
+	// Valid when drafted, past the end by the time it is added (a dialog left open).
+	const draft = h.schedules.draft({ cron: "0 9 1 1 *", recurring: true, prompt: "p", by: "user" });
+	h.at("2027-01-01T09:30:00");
+	assert.throws(() => h.schedules.add(draft), { message: scheduleTexts.pastEnd("0 9 1 1 *", new Date("2028-01-01T09:00:00")) });
+});
+
+test("a saved recurring schedule whose next run is past its end ends at its end", () => {
 	const notices = [];
 	let now = new Date("2026-12-14T09:00:00").getTime();
 	const schedules = new Schedules({ persist: () => {}, now: () => now, notice: (text) => notices.push(text) });
-	schedules.add(schedules.draft({ cron: "0 9 29 2 *", recurring: true, prompt: "p", by: "user" }));
-	const end = schedules.get("s1").expiresAt;
+	const end = now + EXPIRY_MS;
+	schedules.restore([{ id: "s1", owner: "", cron: "0 9 29 2 *", recurring: true, prompt: "p", by: "user", zone: Intl.DateTimeFormat().resolvedOptions().timeZone, createdAt: now, expiresAt: end, next: new Date("2028-02-29T09:00:00").getTime() }], true);
 	assert.equal(schedules.nextDue(), end, "woken at its end, not at a first run past it");
 	now = end;
 	assert.deepEqual(schedules.takeDue(), []);

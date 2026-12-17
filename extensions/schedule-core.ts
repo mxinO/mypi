@@ -179,6 +179,8 @@ export const scheduleTexts = {
 	full: `There are already ${MAX_SCHEDULES} schedules; nothing was created. Use task_stop to delete ones you created that are no longer needed; ask the user before deleting one they set.`,
 	long: `The prompt is longer than ${MAX_PROMPT} characters.`,
 	never: (cron: string) => `"${cron}" has no run in the next eight years; nothing was created.`,
+	pastEnd: (cron: string, next: Date) =>
+		`"${cron}" first runs ${localTime(next)}, after a recurring schedule ends (30 days from now), so it would never run; nothing was created. If it fits what was asked, use recurring false for one run then, or a cron that runs within 30 days.`,
 	delivered: (delivery: Delivery, now: number) => {
 		const { record, due } = delivery;
 		const late = now - due > 60_000 ? `, delivered ${span(now - due)} late` : "";
@@ -298,6 +300,7 @@ export class Schedules {
 		const now = this.hooks.now();
 		const next = nextRun(parseCron(input.cron), new Date(now));
 		if (!next) throw new Error(scheduleTexts.never(input.cron));
+		if (input.recurring && next.getTime() >= now + EXPIRY_MS) throw new Error(scheduleTexts.pastEnd(input.cron, next));
 		return {
 			id: "",
 			owner: this.owner,
@@ -318,6 +321,7 @@ export class Schedules {
 		const now = this.hooks.now();
 		const next = nextRun(parseCron(draft.cron), new Date(now));
 		if (!next) throw new Error(scheduleTexts.never(draft.cron));
+		if (draft.recurring && next.getTime() >= now + EXPIRY_MS) throw new Error(scheduleTexts.pastEnd(draft.cron, next));
 		const record = { ...draft, id: `s${++this.counter}`, createdAt: now, expiresAt: draft.recurring ? now + EXPIRY_MS : undefined, next: next.getTime() };
 		this.save(record);
 		return record;
