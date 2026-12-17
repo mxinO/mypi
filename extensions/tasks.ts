@@ -18,7 +18,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { ChildRecord, Note } from "./agent-core.ts";
 import { appended, childWaits, dedupe, KIND, name, notes } from "./agent-helpers.ts";
-import { CHILD_FLAG, type Hub, registerSubagents, result } from "./agent.ts";
+import { CHILD_FLAG, captureSystem, type Hub, registerSubagents, result } from "./agent.ts";
 import { type ShellRecord, Shells, shellNotes } from "./shell-core.ts";
 import { shellTool } from "./shell.ts";
 import { registerCompactionNote } from "./compaction.ts";
@@ -279,6 +279,8 @@ export default function (pi: ExtensionAPI) {
 		],
 		schedules: schedules.list().map(scheduleTexts.line),
 	}));
+	// After the compaction note's handler: a fresh subagent's prefix is the system messages as sent.
+	captureSystem(pi, hub);
 
 	// Print and JSON mode end when the run settles, so the run waits here for running tasks and takes
 	// their notifications as messages. Commands left running (say, a server) are named to the model once,

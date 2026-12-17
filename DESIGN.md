@@ -146,6 +146,36 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   kept and named in the notification. A path that was taken when the child started is left alone.
   Worktree commands run one at a time and retry on git lock errors.
 - **Usage**: each run's model usage is added to the parent's (`pi.appendUsage`, kind `subagent`).
+- **The parent's prompt cache.** A child on its parent's model sends the parent's prefix: the same
+  system message and tool declarations, and for a fork the same history, so its first request reads
+  the parent's cached prefix (Codex's full-history forks and DeepSeek Harness's forks keep it too).
+  Pi keeps the prompt and tool declarations as system messages in the transcript; the child's own
+  first one (its note in the rules, its narrower tools) would change the whole head on providers that
+  fold system messages into it, the default (see "Prompt cache"). Removing tools mid-conversation is
+  no way out: on `openai-completions` a removal also rewrites the top-level tool list. So a
+  `context_with_system` handler in the child swaps its *initial* system message, in every request,
+  for the parent's: for a fork nothing (the seed already holds the parent's system messages); for a
+  fresh child, all the parent's system messages as its latest request carried them (captured by a
+  handler registered after the compaction note's, snapshotted when `agent` runs). The child's
+  session keeps this as a `mypi-agent-prefix` entry: `T0` (when the child was created), the
+  `marker` (the timestamp of the first system message from `T0` on, pinned once at the first
+  request, so a continued child sends the same prefix), the `replacement`, and `disabled`. Later
+  system messages (a tool loaded mid-run) stay, after the shared prefix; after the child's own
+  compaction the marked message is gone and the child's own head is sent.
+  The note stays in the child's system prompt (it survives the child's compaction) and also leads
+  the child's first message, a "harness note" saying the system prompt (and for a fork the
+  conversation) was written for the other agent, that the note wins where they differ, and which
+  declared tools the child cannot use (MCP tools left out: they register after the note is written);
+  for a fork it replaces the fork framing. A call to such a tool fails with Pi's "Tool X not
+  found", checked before validation and hooks, so read-only still holds.
+  No swap, the child's own head and note as before: on another model; in a worktree (the parent's
+  prompt names the parent's directory, where the child's edits must not go); when the parent's
+  prompt is forced by an extension (`before_agent_start` returning `systemPrompt`: its effective
+  prompt differs from its system messages); with codemode's `only` mode set (its `prepareLoadout`
+  hides declarations after the context handlers, where neither side sees them); when the parent
+  does not declare every tool the child has, the same way; and for a fork whose seed a compaction
+  replaced before its first request. Each is decided once, before the first request, and kept.
+  Session affinity (`prompt_cache_key`) is not shared.
 - Not included: named agent types, nested subagents. A child has no UI, so a plugin's
   confirm-gated actions are refused in it; a parent started with `--api-key` or on a llama.cpp model cannot
   pass that to a child.
@@ -514,8 +544,10 @@ request is rebuilt with the current prompt and tools at its head, so any change 
 the cache for the whole conversation. mypi therefore keeps the prompt and tool list fixed during a
 session:
 
-- Rules, tool descriptions and the subagent note are constant; the `bash` override and the
-  subagent-model enum are registered at session start, before the first request.
+- Rules and tool descriptions are constant; the `bash` override and the subagent-model enum are
+  registered at session start, before the first request. A subagent on the parent's model sends the
+  parent's system message and tools, its note in its first message (see "Subagents are mypi's
+  own").
 - `goal_update` is offered in every request, goal or not (see "Goals are mypi's own");
   `schedule_create` is declared for the whole of a session where schedules are active (the TUI,
   or RPC with `MYPI_SCHEDULES=1`), and a delivered prompt is an

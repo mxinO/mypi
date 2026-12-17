@@ -1,7 +1,7 @@
 // The pure helpers of the subagent extension.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cliPath, cut, dedupe, forkSeed, KIND, notes, REPORT_LIMIT, slots, subagentModels } from "../extensions/agent-helpers.ts";
+import { cliPath, cut, dedupe, firstMessage, forkSeed, forkTask, KIND, leadNote, notes, REPORT_LIMIT, slots, subagentModels } from "../extensions/agent-helpers.ts";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -130,4 +130,24 @@ test("the others line counts subagents and background commands", () => {
 	assert.equal(notes.others(1, 0), "1 other subagent is still running.");
 	assert.equal(notes.others(0, 1), "1 background command is still running.");
 	assert.equal(notes.others(1, 2), "1 other subagent and 2 background commands are still running.");
+});
+
+test("a child sharing its parent's prompt is told so at the start of its first message", () => {
+	assert.equal(
+		leadNote(false, "NOTE.", ["agent", "agent_send", "goal_create", "goal_update"]),
+		"[Harness note. The system prompt above is shared with the agent that started you and was written for that agent. You are its subagent, so where this note and the system prompt differ, follow this note. NOTE. The tools agent, agent_send, goal_create and goal_update are listed but not available to you: any call to them fails, so do the work yourself.]",
+	);
+	assert.equal(
+		leadNote(true, "NOTE.", ["agent", "agent_send"]),
+		"[Harness note. The conversation above belongs to another agent and is kept only for context; the system prompt was written for that agent too. You are its subagent, so where this note and the system prompt differ, follow this note. Any request above to use subagents was already met by starting you. NOTE. Do only the task below, yourself. The tools agent and agent_send are listed but not available to you: any call to them fails.]",
+	);
+	// No tools sentence without tools; one tool is named alone.
+	assert.ok(leadNote(false, "NOTE.", []).endsWith("follow this note. NOTE.]"));
+	assert.ok(leadNote(true, "NOTE.", []).endsWith("Do only the task below, yourself.]"));
+	assert.ok(leadNote(false, "NOTE.", ["agent"]).includes(" The tools agent are listed"));
+	// The lead replaces the fork framing; without one, the task is as before.
+	assert.equal(firstMessage("TASK", true, "[LEAD]"), "[LEAD]\n\nTASK");
+	assert.equal(firstMessage("TASK", false, "[LEAD]"), "[LEAD]\n\nTASK");
+	assert.equal(firstMessage("TASK", true, undefined), forkTask("TASK"));
+	assert.equal(firstMessage("TASK", false, undefined), "TASK");
 });

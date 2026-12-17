@@ -3,7 +3,7 @@
 //
 // Every run of a child is one async function (`run`) that ends in `settle`, which sets the final status
 // once and sends at most one notification, so every way a run ends is reported exactly once.
-import { cut, forkTask, name, notes, slots } from "./agent-helpers.ts";
+import { cut, firstMessage, name, notes, slots } from "./agent-helpers.ts";
 
 export type Status = "queued" | "running" | "done" | "failed" | "stopped";
 
@@ -42,6 +42,8 @@ export interface Last {
 export interface Session {
 	/** Started without earlier conversation (a new child, or one whose session file was never written). */
 	fresh: boolean;
+	/** Put before the task in a fresh session's first message (agent-helpers.ts's `leadNote`). */
+	lead?: string;
 	prompt(text: string): Promise<void>;
 	/** Queues a message the child reads after its current step. */
 	steer(text: string): Promise<void>;
@@ -401,7 +403,7 @@ export class Agents {
 			const inbox = live.inbox.splice(0);
 			// A new conversation starts with the task (a continued child whose conversation was never saved
 			// starts over with it).
-			const task = record.fork ? forkTask(record.task) : record.task;
+			const task = firstMessage(record.task, record.fork, session.lead);
 			let text = (session.fresh ? [task, ...inbox] : inbox).join("\n\n");
 			let finished = false;
 			for (;;) {

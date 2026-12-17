@@ -27,10 +27,10 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { declarationsEqual, getCurrentSystemPrompt, getCurrentTools, StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Session } from "./agent-core.ts";
-import { childWaits, cliPath, forkSeed, KIND, name, notes, type SubagentModel, subagentModels } from "./agent-helpers.ts";
+import { childWaits, cliPath, forkSeed, KIND, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
 
 // The tools a child does not get: it cannot start subagents. Its own background commands it can list,
 // type into and stop.
@@ -201,6 +201,64 @@ export interface Hub {
 	changed(): void;
 	/** The conversation a forked subagent starts from, as the parent's requests show it. */
 	forkMessages?(messages: any[]): any[];
+	/** The system messages of this session's latest request, as sent (see `captureSystem`). */
+	system?: any[];
+}
+
+/**
+ * Keeps the system messages of each request in `hub.system`, for a fresh child's prefix. Registered by
+ * tasks.ts after its other `context_with_system` handler, so it sees them as the request carries them.
+ */
+export function captureSystem(pi: ExtensionAPI, hub: Hub) {
+	pi.on("context_with_system", (event) => {
+		hub.system = event.messages.filter((message: any) => message.role === "system");
+	});
+}
+
+/**
+ * The prefix a child on its parent's model shares with the parent, saved as a PREFIX_KIND entry in the
+ * child's session (the latest one counts). The child's own initial system message (the first one with
+ * a timestamp from `T0` on, pinned as `marker` at its first request) is replaced in every request by
+ * `replacement`: nothing for a fork, whose seed already holds the parent's system messages; for a fresh
+ * child, all the parent's system messages as its latest request carried them. So the child's requests
+ * start like the parent's: the same prompt and tool declarations, and for a fork the same history.
+ */
+interface Prefix {
+	T0: number;
+	marker?: number;
+	replacement: any[];
+	/** Decided at the first request: the swap would not hold (see `pinPrefix`). */
+	disabled?: boolean;
+}
+
+const isSystem = (message: any) => message?.role === "system";
+
+/**
+ * Pins `prefix` at a child's first request: its marker, or `disabled` when the swap cannot hold. A fork
+ * pins only a candidate after the seeded system messages, and nothing once a compaction has replaced
+ * the seed. Every tool the child declares must be declared the same way by the parent's system
+ * messages (the parent's tools it lacks are named in its first message; a call to one fails). Undefined
+ * while there is no candidate yet.
+ */
+export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean): Prefix | undefined {
+	const at = messages.findIndex((message) => isSystem(message) && message.timestamp >= prefix.T0);
+	if (at === -1) return undefined;
+	const fork = !prefix.replacement.length;
+	const parent = fork ? messages.slice(0, at).filter(isSystem) : prefix.replacement;
+	const declared = getCurrentTools(parent);
+	const covered = getCurrentTools(messages).every((tool) => declared.some((each) => each.name === tool.name && declarationsEqual(each, tool)));
+	const ok = covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
+	return ok ? { ...prefix, marker: messages[at].timestamp } : { ...prefix, disabled: true };
+}
+
+/** `messages` with the pinned initial system message replaced, or undefined when nothing changes. */
+export function swapPrefix(messages: any[], prefix: Prefix): any[] | undefined {
+	if (prefix.disabled || prefix.marker === undefined) return undefined;
+	// By timestamp alone: no two system messages of one session are expected to share a millisecond.
+	const at = messages.findIndex((message) => isSystem(message) && message.timestamp === prefix.marker);
+	if (at === -1) return undefined;
+	const swapped = [...messages.slice(0, at), ...prefix.replacement, ...messages.slice(at + 1)];
+	return isSystem(swapped[0]) ? swapped : undefined;
 }
 
 /** Registers `agent` and `agent_send`; returns the registry tasks.ts restores, stops and lists. */
@@ -209,6 +267,9 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 	const memory = new Map<string, SessionManager>();
 	// Forked children's starting conversation, until their session holds it.
 	const seeds = new Map<string, any[]>();
+	// Children that may share their parent's prefix: the parent's model and, for a fresh child, its
+	// system messages when it was started; until the child's session holds them.
+	const plans = new Map<string, { model?: string; replacement: any[] }>();
 
 	const childDir = (ctx = hub.ctx) =>
 		ctx?.sessionManager.getSessionFile() ? join(ctx.sessionManager.getSessionDir(), `${ctx.sessionManager.getSessionId()}.agents`) : undefined;
@@ -259,6 +320,24 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 							// A stop during the prompt's preflight came before Pi had a run to abort; the run is active
 							// now, so this abort ends it before its first request.
 							if (childWaits.get(childCtx.sessionManager.getSessionId())?.aborted) childCtx.abort();
+						});
+						// The parent's prefix (see Prefix). Read from the session once per run, pinned once.
+						let prefix: Prefix | null | undefined;
+						child.on("context_with_system", (event, childCtx) => {
+							if (prefix === undefined) {
+								const entry = (childCtx.sessionManager.getEntries() as any[]).findLast((each) => each.type === "custom" && each.customType === PREFIX_KIND);
+								prefix = entry?.data ?? null;
+							}
+							if (!prefix || prefix.disabled) return undefined;
+							if (prefix.marker === undefined) {
+								const compacted = (childCtx.sessionManager.buildContextEntries() as any[]).some((each) => each?.type === "compaction");
+								const pinned = pinPrefix(event.messages, prefix, compacted);
+								if (!pinned) return undefined;
+								prefix = pinned;
+								child.appendEntry(PREFIX_KIND, pinned);
+							}
+							const messages = swapPrefix(event.messages, prefix);
+							return messages ? { messages } : undefined;
 						});
 					},
 				],
@@ -327,9 +406,26 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				if (event.message.usage) hooks.usage(event.message.usage);
 			}
 		});
+		// A new child on its parent's model shares the parent's prefix if the parent declares every tool
+		// it has; its note then also leads its first message, which names the declared tools it lacks.
+		// Not in a worktree: the parent's prompt names the parent's directory, where edits must not go.
+		let lead: string | undefined;
+		const plan = plans.get(record.id);
+		if (fresh && plan && plan.model === record.model && !record.worktree) {
+			const declared = getCurrentTools(plan.replacement.length ? plan.replacement : (seeds.get(record.id) ?? []).filter(isSystem)).map((tool) => tool.name);
+			const own = session.getActiveToolNames();
+			if (declared.length && own.every((tool) => declared.includes(tool))) {
+				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), replacement: plan.replacement } satisfies Prefix);
+				// MCP tools register after this (they would be listed though the child gets them); a declared
+				// MCP tool the child lacks fails like any other.
+				const unavailable = declared.filter((tool) => !own.includes(tool) && !tool.startsWith("mcp__"));
+				lead = leadNote(record.fork, childNote({ ...record, fork: undefined }), unavailable);
+			}
+		}
 		const file = sessionManager.getSessionFile();
 		return {
 			fresh,
+			lead,
 			// A leading "/" in a task is text, not a command.
 			prompt: (line) => {
 				childWaits.set(sessionManager.getSessionId(), { aborted: false, cut: false, wake: () => {} });
@@ -380,7 +476,10 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 
 	async function finish(record: ChildRecord): Promise<string | undefined> {
 		// A fork's starting conversation is needed until its session holds it.
-		if (memory.has(record.id) || (record.file && existsSync(record.file))) seeds.delete(record.id);
+		if (memory.has(record.id) || (record.file && existsSync(record.file))) {
+			seeds.delete(record.id);
+			plans.delete(record.id);
+		}
 		const tree = record.worktree;
 		// A path this child did not create (its start found it taken) is not its to remove.
 		if (!tree?.created || !existsSync(tree.path)) return undefined;
@@ -462,7 +561,14 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 						(hub.forkMessages ?? ((messages) => messages))(toolCtx.sessionManager.buildSessionProjection().messages),
 						toolCallId,
 					));
-				const model = params.model ?? (toolCtx.model ? `${toolCtx.model.provider}/${toolCtx.model.id}` : undefined);
+				const own = toolCtx.model ? `${toolCtx.model.provider}/${toolCtx.model.id}` : undefined;
+				const model = params.model ?? own;
+				// A prompt forced by an extension replaces the system messages in the parent's requests, and
+				// codemode's "only" mode leaves declarations out of them; neither is shared.
+				const hidden = (pi.getSettings() as any).codemode?.mode === "only";
+				if (hub.system?.length && !hidden && toolCtx.getSystemPrompt() === getCurrentSystemPrompt(hub.system)) {
+					plans.set(id, { model: own, replacement: params.fork ? [] : structuredClone(hub.system) });
+				}
 				agents.start({
 					id,
 					label: params.description,
