@@ -68,6 +68,20 @@ export interface ScheduleList {
 	 * user deletes one (`/tasks stop`), the model is told with the user's next message.
 	 */
 	remove(id: string, by: "user" | "model"): string | undefined;
+	/** The session is shutting down: nothing fires from now on (tasks.ts's first shutdown handler calls this). */
+	closing(): void;
+}
+
+/**
+ * Whether Pi has not written this session's file yet: it does so with the first user or assistant
+ * message, so a schedule or goal saved before then is lost if Pi quits first.
+ */
+export function unsaved(ctx: ExtensionContext): boolean {
+	const session = ctx.sessionManager;
+	return (
+		session.getSessionFile() !== undefined &&
+		!session.getEntries().some((entry: any) => entry.type === "message" && (entry.message?.role === "user" || entry.message?.role === "assistant"))
+	);
 }
 
 export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): ScheduleList {
@@ -77,6 +91,8 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	let registered = false;
 	// A run is going: from agent_start to agent_settled.
 	let running = false;
+	// The session's shutdown has begun: its slower handlers (stopping subagents) must not see a run start.
+	let closed = false;
 	let timer: NodeJS.Timeout | undefined;
 	// Deliveries sent and not yet seen in the transcript: when sent, and whether into a run.
 	const sent = new Map<string, { at: number; due: number; intoRun: boolean }>();
@@ -133,7 +149,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	// During a run: follow-ups, read when the run would otherwise stop. During a compaction outside a
 	// run: nothing; session_compact, session_compact_failed and the re-arm check again.
 	function fire() {
-		if (!active || !ctx) return;
+		if (!active || !ctx || closed) return;
 		const idle = ctx.isIdle();
 		if (!idle && !running) return;
 		// A delivery that started no run (no model, say) is never seen: skip it, like a dropped one.
@@ -156,9 +172,12 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 	function arm() {
 		clearTimeout(timer);
 		timer = undefined;
-		if (!active) return;
+		if (!active || closed) return;
 		const next = schedules.nextDue();
-		const delay = Math.min(REARM_MS, Math.max(0, (next ?? Infinity) - clock()));
+		// During a compaction outside a run nothing is sent, so a due schedule would wake the timer at
+		// once, over and over: session_compact and session_compact_failed send it instead.
+		const compacting = ctx !== undefined && !ctx.isIdle() && !running;
+		const delay = compacting ? REARM_MS : Math.min(REARM_MS, Math.max(0, (next ?? Infinity) - clock()));
 		timer = setTimeout(tick, delay);
 		timer.unref();
 	}
@@ -169,6 +188,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 
 	function create(input: { cron: string; recurring: boolean; prompt: string; by: "user" | "model" }) {
 		const record = schedules.add(schedules.draft(input));
+		if (ctx && unsaved(ctx)) notify(scheduleNotices.unsaved(record.id), "warning");
 		status();
 		arm();
 		return record;
@@ -213,6 +233,7 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 
 	pi.on("session_start", (_event, startCtx) => {
 		ctx = startCtx;
+		closed = false;
 		const child = host.child();
 		active = !child && (startCtx.mode === "tui" || (startCtx.mode === "rpc" && HOSTED) || TEST_CLOCK !== undefined);
 		if (active) {
@@ -238,11 +259,13 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 		status();
 		arm();
 	});
-	// /tree restores the tool list from the transcript, which can switch the tool off.
+	// /tree restores the tool list from the transcript, which can switch the tool off. Its summary held
+	// what fell due (like a compaction), so check now; a cancelled or failed summary has the re-arm.
 	pi.on("session_tree", () => {
 		if (!active) return;
 		const tools = pi.getActiveTools();
 		if (!tools.includes("schedule_create")) pi.setActiveTools([...tools, "schedule_create"]);
+		tick();
 	});
 	pi.on("session_shutdown", () => {
 		clearTimeout(timer);
@@ -306,6 +329,11 @@ export function registerSchedules(pi: ExtensionAPI, host: ScheduleHost): Schedul
 			status();
 			arm();
 			return scheduleTexts.removed(id);
+		},
+		closing() {
+			closed = true;
+			clearTimeout(timer);
+			timer = undefined;
 		},
 	};
 }

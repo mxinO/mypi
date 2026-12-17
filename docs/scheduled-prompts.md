@@ -30,6 +30,8 @@ a steer into a running turn. Codex has no CLI scheduler; there is nothing to cop
 
 A schedule belongs to the session that made it, like Claude Code's, and is saved in that session's
 file (`mypi-schedule` custom entries), so `/resume` or `pi -c` restores it; Claude Code loses it.
+Pi writes a new session's file only with its first message, so `/schedule` before then warns that
+quitting first loses the schedule.
 Not a host-level store as in DeepSeek Harness: Pi has no host process, and mypi does not start
 sessions by itself.
 
@@ -101,7 +103,9 @@ user typed it.
 
 - **The timer** is re-armed at the earlier of the next run and one minute from now, and each wake
   compares wall-clock time: Node's timers drift across a suspended laptop and overflow past 24.8
-  days. It is `unref`ed and cleared at `session_shutdown`.
+  days. It is `unref`ed, and stopped when `session_shutdown` begins (mypi's first shutdown
+  handler), so nothing fires while slower handlers stop subagents. While a compaction holds a due
+  prompt it re-arms at the minute, not at once.
 - **Idle:** a due prompt starts a turn.
 - **During a run:** it is queued as a follow-up (Pi's `followUp`), handled when the run would
   otherwise stop; never a steer into the current step. This is also how it joins an active goal's
@@ -109,7 +113,8 @@ user typed it.
 - **During compaction** (idle, not streaming), a message that starts a turn would start a run
   beside the compaction, so a due schedule waits: it is sent only when the session is idle or
   streaming, and checked again at `session_compact`, `agent_settled` and the one-minute re-arm (which
-  also covers a cancelled compaction).
+  also covers a cancelled compaction). A `/tree` summary holds it the same way, until `session_tree`
+  (or the re-arm, if the summary is cancelled).
 - **Several occurrences** due before one is delivered collapse to one, the latest (DeepSeek
   Harness's latest-only catch-up).
 - **Dropped deliveries are skipped, not re-sent.** If Esc or the end of a run drops a queued
@@ -120,7 +125,9 @@ user typed it.
 - **While the session was closed:** on restore, a recurring schedule moves to its next future run
   (no catch-up run on resume); a one-shot that passed is removed and the user is told, not run.
 - **Expiry:** a one-shot is removed once delivered; a recurring schedule after 30 days, with a last
-  delivery that says so (Claude Code's limit, which bounds a forgotten schedule).
+  delivery that says so (Claude Code's limit, which bounds a forgotten schedule). A recurring schedule
+  whose first run falls after its end is refused when made (the model is told to use a one-shot, or
+  a cron that runs within 30 days); one saved that way is removed at the end, not kept waiting.
 - **Time zone:** the local zone, recorded at creation; if the session is resumed in another zone,
   the user is told that its times now follow the new zone: a recurring schedule's next run moves
   to the new zone's clock, and a one-shot keeps the moment it was set for.

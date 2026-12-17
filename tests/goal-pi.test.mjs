@@ -224,3 +224,68 @@ test("goal_create sets the goal the user asked for, which the loop then keeps; a
 	const shown = pi.events.filter((event) => event.type === "extension_ui_request" && event.method === "notify").map((event) => event.message);
 	assert.ok(shown.some((text) => text.startsWith("The model set a goal at your request")), shown.join("\n"));
 });
+
+// In-process cases, on a stub Pi (tests/helpers/fake-pi.mjs): the moments a real Pi cannot be held in.
+import { fakePi } from "./helpers/fake-pi.mjs";
+// Imported once the helper resolves Pi's packages.
+const { registerGoal } = await import("../extensions/goal.ts");
+
+async function goalStub(options = {}) {
+	const stub = fakePi(options);
+	registerGoal(stub.pi, { busy: () => ({ others: 0, commands: [], scheduled: [] }), child: () => false });
+	await stub.emit("session_start", { reason: options.reason ?? "startup" });
+	const saved = () => stub.entries.filter((entry) => entry.type === "custom" && entry.customType === GOAL_KIND).at(-1)?.data;
+	return { ...stub, saved };
+}
+
+test("a goal set during a run and cleared before the model saw it is still called off", async () => {
+	const stub = await goalStub({ mode: "rpc", entries: [{ type: "message", message: { role: "user" } }] });
+	await stub.emit("agent_start");
+	stub.state.idle = false;
+	await stub.command("goal", "write the report");
+	await stub.command("goal", "clear");
+	assert.deepEqual(
+		stub.sent.map((each) => [each.message.content, each.options.deliverAs]),
+		[
+			[goalTexts.first("write the report"), "steer"],
+			[goalTexts.cleared, "steer"],
+		],
+	);
+});
+
+test("Esc pauses the goal; only a command's abort right after it undoes the pause", async () => {
+	const stub = await goalStub();
+	await stub.command("goal", "write the report");
+	await stub.emit("agent_start");
+	await stub.emit("agent_settled", { aborted: true });
+	await stub.emit("session_before_compact");
+	assert.equal(stub.saved().status, "active", "/compact's own abort");
+	await stub.emit("agent_start");
+	await stub.emit("agent_settled", { aborted: true });
+	await new Promise((done) => setTimeout(done, 1100));
+	await stub.emit("session_before_compact");
+	assert.deepEqual([stub.saved().status, stub.saved().reason], ["paused", "paused by Esc"], "Esc, then /compact typed later");
+});
+
+test("a session restored with another session's active goal (pi --fork) pauses it", async () => {
+	const goal = (owner) => ({ type: "custom", customType: GOAL_KIND, data: { goalId: "g1", objective: "o", status: "active", laps: 2, updatedAt: 1, ...(owner ? { owner } : {}) } });
+	const forked = await goalStub({ entries: [goal("parent")] });
+	assert.deepEqual([forked.saved().status, forked.saved().owner], ["paused", forked.sessionId]);
+	for (const owner of ["session-1", undefined]) {
+		const own = await goalStub({ sessionId: "session-1", entries: [goal(owner)] });
+		assert.equal(own.saved().status, "active", `owner ${owner}`);
+	}
+});
+
+test("a goal set in the TUI before the session has a message, with no run started, warns that a quit loses it", async () => {
+	const stub = await goalStub();
+	stub.state.idle = false; // a compaction
+	await stub.command("goal", "write the report");
+	assert.deepEqual(
+		stub.notices.filter((each) => each.level === "warning"),
+		[{ text: "Pi saves this session with its first message: quitting before then loses this goal.", level: "warning" }],
+	);
+	stub.state.idle = true; // the run it starts saves the session
+	await stub.command("goal", "another");
+	assert.equal(stub.notices.filter((each) => each.level === "warning").length, 1);
+});
