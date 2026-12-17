@@ -84,19 +84,24 @@ export interface ChildWait {
 
 /**
  * The conversation a forked child starts from: the parent's context up to, not including, the
- * assistant message that holds the `agent` call, without subagent notifications (they are about the
- * parent's children), and with summaries turned into plain context messages a session can store.
+ * assistant message that holds the `agent` call (or the call it was made from), without subagent
+ * notifications (they are about the parent's children), and with summaries turned into plain context
+ * messages a session can store, holding the text the parent's requests carry (`toLlm`, Pi's
+ * `convertToLlm`), so the child's history starts like the parent's.
  */
-export function forkSeed(messages: any[], toolCallId: string): any[] {
+export function forkSeed(messages: any[], toolCallId: string, toLlm: (messages: any[]) => any[]): any[] {
 	const holder = messages.findLastIndex(
-		(message) => message.role === "assistant" && message.content?.some?.((part: any) => part.type === "toolCall" && part.id === toolCallId),
+		(message) =>
+			message.role === "assistant" &&
+			// A call made from another tool (codemode) has the id `<calling id>/<n>`.
+			message.content?.some?.((part: any) => part.type === "toolCall" && (part.id === toolCallId || toolCallId.startsWith(`${part.id}/`))),
 	);
 	const kept = holder === -1 ? messages : messages.slice(0, holder);
 	return kept
 		.filter((message) => !(message.role === "custom" && message.customType === KIND))
 		.map((message) =>
 			message.role === "compactionSummary" || message.role === "branchSummary"
-				? { role: "custom", customType: "mypi-agent-summary", content: message.summary, display: false, timestamp: message.timestamp }
+				? { role: "custom", customType: "mypi-agent-summary", content: toLlm([message])[0].content, display: false, timestamp: message.timestamp }
 				: message,
 		);
 }
@@ -142,6 +147,9 @@ export const PREFIX_KIND = "mypi-agent-prefix";
 // requests carry its parent's system prompt and tools gets its note, and the declared tools it cannot
 // use, at the start of its first message.
 const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+/** How that note starts: a first message without it never carried the note (agent.ts's `pinPrefix`). */
+export const LEAD_START = "[Harness note.";
 
 /**
  * The note leading such a child's first message. `note` is its subagent note; for a fork, without the

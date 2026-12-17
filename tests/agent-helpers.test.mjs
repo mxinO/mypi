@@ -77,6 +77,9 @@ test("CLI paths resolve like Pi's resolvePath", () => {
 	}
 });
 
+// Pi's convertToLlm, as far as summaries go.
+const toLlm = (messages) => messages.map((message) => ({ role: "user", content: [{ type: "text", text: `SUMMARY:${message.summary}` }] }));
+
 test("a fork starts before the message holding the call, without notifications, summaries kept", () => {
 	const call = { role: "assistant", content: [{ type: "text", text: "starting" }, { type: "toolCall", id: "c2", name: "agent" }] };
 	const messages = [
@@ -88,13 +91,21 @@ test("a fork starts before the message holding the call, without notifications, 
 		call,
 		{ role: "toolResult", toolCallId: "c2", content: [] },
 	];
-	const seed = forkSeed(messages, "c2");
+	const seed = forkSeed(messages, "c2", toLlm);
 	assert.deepEqual(seed.map((message) => message.role), ["custom", "user", "assistant", "toolResult"]);
-	assert.equal(seed[0].content, "earlier work");
+	assert.deepEqual(seed[0].content, [{ type: "text", text: "SUMMARY:earlier work" }]);
 	assert.equal(seed[0].display, false);
 	assert.ok(!seed.includes(call));
 	// An unknown call id keeps everything (still without notifications).
-	assert.equal(forkSeed(messages, "zz").length, messages.length - 1);
+	assert.equal(forkSeed(messages, "zz", toLlm).length, messages.length - 1);
+});
+
+test("a fork started from a nested call (codemode) starts before the message holding the outer call", () => {
+	const outer = { role: "assistant", content: [{ type: "toolCall", id: "c2", name: "codemode" }] };
+	const messages = [{ role: "user", content: "go" }, outer, { role: "toolResult", toolCallId: "c2", content: [] }];
+	assert.deepEqual(forkSeed(messages, "c2/1", toLlm).map((message) => message.role), ["user"]);
+	// Only a nested id of that call: "c20" is another call.
+	assert.equal(forkSeed(messages, "c20", toLlm).length, 3);
 });
 
 test("dedupe keeps the latest copy of each notification and leaves other messages alone", () => {

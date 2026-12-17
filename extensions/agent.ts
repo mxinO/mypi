@@ -11,6 +11,7 @@
 // reasoning are in DESIGN.md ("Subagents"). The model-facing text was reviewed in four rounds by
 // Claude Sonnet, Claude Fable, GPT and Gemini; change it with the same care.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -18,6 +19,7 @@ import {
 	createAgentSessionFromServices,
 	createAgentSessionRuntime,
 	createAgentSessionServices,
+	convertToLlm,
 	createCodemodeExtension,
 	createMcpExtension,
 	createToolSearchExtension,
@@ -27,16 +29,19 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { declarationsEqual, getCurrentSystemPrompt, getCurrentTools, StringEnum } from "@earendil-works/pi-ai";
+import { contentText, declarationsEqual, getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Agents, type Backend, type ChildRecord, type Hooks, type Note, type Session } from "./agent-core.ts";
-import { childWaits, cliPath, forkSeed, KIND, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
+import { dateText } from "./context.ts";
+import { childWaits, cliPath, forkSeed, KIND, LEAD_START, leadNote, name, notes, PREFIX_KIND, type SubagentModel, subagentModels } from "./agent-helpers.ts";
 
 // The tools a child does not get: it cannot start subagents. Its own background commands it can list,
 // type into and stop.
 export const TOOLS = ["agent", "agent_send"];
 /** Set in a child's flags, so its own mypi extension knows it is a child. */
 export const CHILD_FLAG = "mypi-subagent";
+// Pi's MCP resource tools (core/mcp-servers.js, not exported; Pi is pinned, see package.json).
+const MCP_RESOURCE_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
 // Children past this many wait for a slot.
 const MAX_RUNNING = 8;
@@ -63,7 +68,7 @@ const NOTE_END =
 	"You cannot ask questions: decide minor points yourself and state them; if the way forward is destructive, irreversible or unclear, stop and report. Prefer foreground commands. Your final answer ends your run only when no background command you started is still running, and none outlives the run. Before finishing, stop with task_stop any background command that will not end by itself (such as a server) or that you no longer need; the others report when they end. End with a self-contained report: what you did, what you found, which files you changed, and anything left undone or uncertain.";
 const NOTE_FORK = "The conversation before your task is the other agent's, kept for context: do only your task.";
 
-/** The note appended to a child's system prompt guidelines. */
+/** The note in a child's system prompt (its `subagent` section). */
 export function childNote(record: Pick<ChildRecord, "fork" | "readOnly" | "worktree">): string {
 	const tree = record.worktree
 		? `You work in the git worktree ${record.worktree.path}, a separate checkout of ${record.worktree.repo}: use paths in it, not in ${record.worktree.repo}. Unless the task says to, do not commit, check out or reset, and never stash.`
@@ -225,30 +230,54 @@ export function captureSystem(pi: ExtensionAPI, hub: Hub) {
  */
 interface Prefix {
 	T0: number;
+	/** The parent's model: a child moved to another (by an extension) sends its own prefix. */
+	model?: string;
 	marker?: number;
+	/** The marked message as pinned: a request whose marked message differs (a handler folded or changed it) is not swapped. */
+	fingerprint?: string;
 	replacement: any[];
 	/** Decided at the first request: the swap would not hold (see `pinPrefix`). */
 	disabled?: boolean;
 }
 
 const isSystem = (message: any) => message?.role === "system";
+const fingerprintOf = (message: any) => createHash("sha256").update(JSON.stringify(message)).digest("hex");
 
 /**
  * Pins `prefix` at a child's first request: its marker, or `disabled` when the swap cannot hold. A fork
  * pins only a candidate after the seeded system messages, and nothing once a compaction has replaced
- * the seed. Every tool the child declares must be declared the same way by the parent's system
+ * the seed, and only a candidate followed by the first message that leads with the child's note. Every
+ * tool the child declares must be declared the same way by the parent's system
  * messages (the parent's tools it lacks are named in its first message; a call to one fails). Undefined
  * while there is no candidate yet.
  */
-export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean): Prefix | undefined {
+export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean, stored?: any): Prefix | undefined {
 	const at = messages.findIndex((message) => isSystem(message) && message.timestamp >= prefix.T0);
 	if (at === -1) return undefined;
 	const fork = !prefix.replacement.length;
 	const parent = fork ? messages.slice(0, at).filter(isSystem) : prefix.replacement;
 	const declared = getCurrentTools(parent);
 	const covered = getCurrentTools(messages).every((tool) => declared.some((each) => each.name === tool.name && declarationsEqual(each, tool)));
-	const ok = covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
-	return ok ? { ...prefix, marker: messages[at].timestamp } : { ...prefix, disabled: true };
+	// A child stopped before its first prompt went out continues with another message: no note there.
+	const next = messages[at + 1];
+	const led = next?.role === "user" && contentText(next.content ?? "").startsWith(LEAD_START);
+	// A handler before the swap changed it from what the session holds: what it changed would be undone.
+	const fingerprint = fingerprintOf(messages[at]);
+	const unchanged = !stored || fingerprintOf(stored) === fingerprint;
+	const ok = led && unchanged && covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
+	return ok ? { ...prefix, marker: messages[at].timestamp, fingerprint } : { ...prefix, disabled: true };
+}
+
+/**
+ * Whether `prompt` (Pi's effective prompt, its sections in the builder's order) is what `system`
+ * replays (sections in the order they came): every part in it and the same length, so a forced prompt
+ * is told apart without regard to order.
+ */
+export function samePrompt(prompt: string, system: any[]): boolean {
+	const replayed = getCurrentSystemPrompt(system);
+	const head = getCurrentSystemMessage(system);
+	const parts = [contentText(head?.content ?? ""), ...Object.values(head?.sections ?? {})].filter((part): part is string => typeof part === "string" && part.length > 0);
+	return prompt.length === replayed.length && parts.every((part) => prompt.includes(part));
 }
 
 /** `messages` with the pinned initial system message replaced, or undefined when nothing changes. */
@@ -256,7 +285,7 @@ export function swapPrefix(messages: any[], prefix: Prefix): any[] | undefined {
 	if (prefix.disabled || prefix.marker === undefined) return undefined;
 	// By timestamp alone: no two system messages of one session are expected to share a millisecond.
 	const at = messages.findIndex((message) => isSystem(message) && message.timestamp === prefix.marker);
-	if (at === -1) return undefined;
+	if (at === -1 || (prefix.fingerprint !== undefined && fingerprintOf(messages[at]) !== prefix.fingerprint)) return undefined;
 	const swapped = [...messages.slice(0, at), ...prefix.replacement, ...messages.slice(at + 1)];
 	return isSystem(swapped[0]) ? swapped : undefined;
 }
@@ -316,7 +345,9 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					...BUILTINS,
 					(child: ExtensionAPI) => {
 						child.on("before_agent_start", (event, childCtx) => {
-							event.systemPromptOptions.promptGuidelines.push(childNote(record));
+							// A section of its own, not a guideline: Pi leaves the guidelines out of a custom prompt
+							// (`--system-prompt`, SYSTEM.md), and the note must outlast the first message's copy.
+							event.systemPromptOptions.sections.subagent = childNote(record);
 							// A stop during the prompt's preflight came before Pi had a run to abort; the run is active
 							// now, so this abort ends it before its first request.
 							if (childWaits.get(childCtx.sessionManager.getSessionId())?.aborted) childCtx.abort();
@@ -329,9 +360,14 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 								prefix = entry?.data ?? null;
 							}
 							if (!prefix || prefix.disabled) return undefined;
+							if (prefix.model && (childCtx.model ? `${childCtx.model.provider}/${childCtx.model.id}` : undefined) !== prefix.model) return undefined;
 							if (prefix.marker === undefined) {
 								const compacted = (childCtx.sessionManager.buildContextEntries() as any[]).some((each) => each?.type === "compaction");
-								const pinned = pinPrefix(event.messages, prefix, compacted);
+								const candidate = event.messages.find((each: any) => isSystem(each) && each.timestamp >= prefix!.T0);
+								const stored = (childCtx.sessionManager.getBranch() as any[]).find(
+									(each) => each.type === "message" && isSystem(each.message) && each.message.timestamp === candidate?.timestamp,
+								)?.message;
+								const pinned = pinPrefix(event.messages, prefix, compacted, stored);
 								if (!pinned) return undefined;
 								prefix = pinned;
 								child.appendEntry(PREFIX_KIND, pinned);
@@ -349,6 +385,10 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 		// Canonical, for usage records; a thinking level written into the id is kept for continued runs.
 		record.model = `${resolved.model.provider}/${resolved.model.id}`;
 		record.thinking ??= resolved.thinkingLevel;
+
+		// The parent's active tools, so `--tools` and runtime narrowing carry over; a continued run also
+		// loses what the parent has turned off since.
+		const allowlist = record.tools.filter((tool) => pi.getActiveTools().includes(tool));
 
 		let sessionManager = memory.get(record.id);
 		let fresh = false;
@@ -376,10 +416,8 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					sessionStartEvent: options.sessionStartEvent,
 					model: resolved.model,
 					thinkingLevel: (record.thinking as any) ?? resolved.thinkingLevel,
-					// The parent's active tools, so `--tools` and runtime narrowing carry over; a continued run
-					// also loses what the parent has turned off since. `--exclude-tools` also covers MCP tools,
-					// which the allowlist leaves out.
-					tools: record.tools.filter((tool) => pi.getActiveTools().includes(tool)),
+					// `--exclude-tools` also covers MCP tools, which the allowlist leaves out.
+					tools: allowlist,
 					excludeTools: [...TOOLS, ...cli.excludeTools],
 				})),
 				services,
@@ -415,10 +453,11 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 			const declared = getCurrentTools(plan.replacement.length ? plan.replacement : (seeds.get(record.id) ?? []).filter(isSystem)).map((tool) => tool.name);
 			const own = session.getActiveToolNames();
 			if (declared.length && own.every((tool) => declared.includes(tool))) {
-				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), replacement: plan.replacement } satisfies Prefix);
-				// MCP tools register after this (they would be listed though the child gets them); a declared
-				// MCP tool the child lacks fails like any other.
-				const unavailable = declared.filter((tool) => !own.includes(tool) && !tool.startsWith("mcp__"));
+				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), model: record.model, replacement: plan.replacement } satisfies Prefix);
+				// Outside the allowlist (Pi activates no direct `mcp__` tool for an allowlisted child), or in it
+				// but not registered here (the goal tools), except the MCP resource tools, which register when a
+				// server connects, after this.
+				const unavailable = declared.filter((tool) => !allowlist.includes(tool) || (!own.includes(tool) && !MCP_RESOURCE_TOOLS.includes(tool)));
 				lead = leadNote(record.fork, childNote({ ...record, fork: undefined }), unavailable);
 			}
 		}
@@ -560,13 +599,18 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				if (params.fork) seeds.set(id, forkSeed(
 						(hub.forkMessages ?? ((messages) => messages))(toolCtx.sessionManager.buildSessionProjection().messages),
 						toolCallId,
+						convertToLlm,
 					));
 				const own = toolCtx.model ? `${toolCtx.model.provider}/${toolCtx.model.id}` : undefined;
 				const model = params.model ?? own;
 				// A prompt forced by an extension replaces the system messages in the parent's requests, and
 				// codemode's "only" mode leaves declarations out of them; neither is shared.
 				const hidden = (pi.getSettings() as any).codemode?.mode === "only";
-				if (hub.system?.length && !hidden && toolCtx.getSystemPrompt() === getCurrentSystemPrompt(hub.system)) {
+				// A session keeps its first day's date (context.ts); a fresh child, with no history telling it
+				// the day changed, needs today's.
+				const date = getCurrentSystemMessage(hub.system ?? [])?.sections?.date;
+				const stale = !params.fork && typeof date === "string" && date !== `<date>\n${dateText()}\n</date>`;
+				if (hub.system?.length && !hidden && !stale && samePrompt(toolCtx.getSystemPrompt(), hub.system)) {
 					plans.set(id, { model: own, replacement: params.fork ? [] : structuredClone(hub.system) });
 				}
 				agents.start({
@@ -576,8 +620,9 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					status: "queued",
 					runs: 0,
 					owner: hub.owner,
-					// MCP tools are left out: one `mcp__` name in an allowlist makes Pi drop every other MCP tool,
-					// so the child's MCP follows the settings and `--no-mcp` instead.
+					// MCP tools are left out: one `mcp__` name in an allowlist makes Pi drop every other MCP tool.
+					// So a child has no direct MCP tool (Pi keeps them registered, inactive, under an allowlist);
+					// deferred ones it can still reach through tool_search or codemode.
 					tools: pi.getActiveTools().filter((tool) => !TOOLS.includes(tool) && !tool.startsWith("mcp__") && !(params.read_only && WRITE_TOOLS.includes(tool))),
 					fork: params.fork || undefined,
 					readOnly: params.read_only || undefined,

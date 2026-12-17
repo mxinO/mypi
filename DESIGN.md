@@ -137,8 +137,11 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   `/fork`ed session does not adopt them). `/reload`, `/new`, `/resume`, `/fork` and quitting stop
   running children; reopening the session reports them with the next message, once.
 - **Fork** seeds the child with the parent's context up to, not including, the message holding the
-  call, without subagent notifications; the model and thinking level are the parent's (a history
-  may not replay on another model family).
+  call (for a call made from another tool, such as a codemode script, `<outer id>/<n>`, the message
+  holding the outer call), without subagent notifications; a compaction or branch summary becomes a
+  context message holding the text Pi's requests carry for it (`convertToLlm`'s framing), so the
+  history reads the same; the model and thinking level are the parent's (a history may not replay on
+  another model family).
 - **Worktree** isolation adds `git worktree add -b mypi/agent-<session>-<id>` from HEAD under
   `<git common dir>/mypi-worktrees/`; the child works there and is told the path it replaces.
   After each run a worktree whose HEAD and branch are unchanged and whose status is empty is removed
@@ -150,32 +153,49 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   system message and tool declarations, and for a fork the same history, so its first request reads
   the parent's cached prefix (Codex's full-history forks and DeepSeek Harness's forks keep it too).
   Pi keeps the prompt and tool declarations as system messages in the transcript; the child's own
-  first one (its note in the rules, its narrower tools) would change the whole head on providers that
-  fold system messages into it, the default (see "Prompt cache"). Removing tools mid-conversation is
-  no way out: on `openai-completions` a removal also rewrites the top-level tool list. So a
+  first one (its note, its narrower tools) would change the whole head on providers that fold system
+  messages into it, the default (see "Prompt cache"). Removing tools mid-conversation is no way out:
+  on `openai-completions` a removal also rewrites the top-level tool list. So a
   `context_with_system` handler in the child swaps its *initial* system message, in every request,
   for the parent's: for a fork nothing (the seed already holds the parent's system messages); for a
   fresh child, all the parent's system messages as its latest request carried them (captured by a
   handler registered after the compaction note's, snapshotted when `agent` runs). The child's
   session keeps this as a `mypi-agent-prefix` entry: `T0` (when the child was created), the
-  `marker` (the timestamp of the first system message from `T0` on, pinned once at the first
-  request, so a continued child sends the same prefix), the `replacement`, and `disabled`. Later
+  parent's `model`, the `marker` (the timestamp of the first system message from `T0` on, pinned
+  once at the first request, so a continued child sends the same prefix) with a `fingerprint` of
+  that message, the `replacement`, and `disabled`. A request is swapped only on that model and only
+  while its marked message matches the fingerprint: a `context` handler that changes the
+  conversation makes Pi fold every system message into one that keeps the first one's timestamp,
+  and swapping that would undo the child's later state; such a request just misses the cache. Later
   system messages (a tool loaded mid-run) stay, after the shared prefix; after the child's own
   compaction the marked message is gone and the child's own head is sent.
-  The note stays in the child's system prompt (it survives the child's compaction) and also leads
-  the child's first message, a "harness note" saying the system prompt (and for a fork the
-  conversation) was written for the other agent, that the note wins where they differ, and which
-  declared tools the child cannot use (MCP tools left out: they register after the note is written);
-  for a fork it replaces the fork framing. A call to such a tool fails with Pi's "Tool X not
-  found", checked before validation and hooks, so read-only still holds.
-  No swap, the child's own head and note as before: on another model; in a worktree (the parent's
-  prompt names the parent's directory, where the child's edits must not go); when the parent's
-  prompt is forced by an extension (`before_agent_start` returning `systemPrompt`: its effective
-  prompt differs from its system messages); with codemode's `only` mode set (its `prepareLoadout`
-  hides declarations after the context handlers, where neither side sees them); when the parent
-  does not declare every tool the child has, the same way; and for a fork whose seed a compaction
-  replaced before its first request. Each is decided once, before the first request, and kept.
-  Session affinity (`prompt_cache_key`) is not shared.
+  The note stays in the child's system prompt, in a `subagent` section of its own (Pi leaves prompt
+  guidelines out of a custom prompt, `--system-prompt` or `SYSTEM.md`), so it survives the child's
+  compaction, and also leads the child's first message: a "harness note" saying the system prompt
+  (and for a fork the conversation) was written for the other agent, that the note wins where they
+  differ, and which declared tools the child cannot use (those outside its allowlist, the parent's
+  direct MCP tools included, since Pi activates none for an allowlisted child, and those not
+  registered in it, such as the goal tools; not MCP's resource tools, which register when a server
+  connects). For a fork it replaces the fork framing. A call to such a tool fails with Pi's "Tool X
+  not found", checked before validation and hooks, so read-only still holds.
+  No swap, the child's own head and note as before: on another model, also when an extension moves
+  the child there; in a worktree (the parent's prompt names the parent's directory, where the
+  child's edits must not go); when the parent's prompt is forced by an extension
+  (`before_agent_start` returning `systemPrompt`: its effective prompt is not its system messages'
+  parts, compared without regard to section order, since Pi builds the prompt in its own order and
+  the transcript replays sections in the order they came); with codemode's `only` mode set (its
+  `prepareLoadout` hides declarations after the context handlers, where neither side sees them);
+  for a fresh child when the parent's date section is not today's (a session keeps its first day's
+  date and tells a new day in its history, which a fresh child lacks); when the parent does not
+  declare every tool the child has, the same way; when a handler before the swap changed the marked
+  message from what the session holds; when the message after the marked one does not lead with the
+  harness note (a child stopped while opening, then continued: its first message never went out);
+  and for a fork whose seed a compaction replaced before its first request. Each is decided once,
+  before the first request, and kept.
+  A fork's history still differs from the parent's request where the parent's requests are shaped
+  after the projection, on purpose: subagent notifications are left out (they are about the parent's
+  children) and so is the compaction note (it restates the parent's goal and tasks), so the shared
+  prefix ends there. Session affinity (`prompt_cache_key`) is not shared.
 - Not included: named agent types, nested subagents. A child has no UI, so a plugin's
   confirm-gated actions are refused in it; a parent started with `--api-key` or on a llama.cpp model cannot
   pass that to a child.
