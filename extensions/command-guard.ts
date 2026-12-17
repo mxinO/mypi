@@ -111,13 +111,13 @@ function unwrap(argv: string[]): Program {
 				// The split string's words come first; the arguments after it follow them unsplit.
 				if (arg === "--split-string") return { args: [], layers: layers + 1, split: splitThen(args[i + 1] ?? "", args.slice(i + 2)) };
 				if (arg.startsWith("--split-string=")) return { args: [], layers: layers + 1, split: splitThen(arg.slice(15), args.slice(i + 1)) };
-				if (arg === "--unset" || arg === "--chdir") { i++; continue; }
+				if (arg === "--unset" || arg === "--chdir" || arg === "--argv0") { i++; continue; }
 				if (arg.startsWith("--") || !arg.startsWith("-")) continue;
-				// A short-option cluster such as `-iS'…'` or `-uNAME`: `u` and `C` take the rest as their value.
+				// A short-option cluster such as `-iS'…'` or `-uNAME`: `u`, `C` and `a` take the rest as their value.
 				for (let at = 1; at < arg.length; at++) {
 					const rest = arg.slice(at + 1);
 					if (arg[at] === "S") return { args: [], layers: layers + 1, split: rest ? splitThen(rest, args.slice(i + 1)) : splitThen(args[i + 1] ?? "", args.slice(i + 2)) };
-					if (arg[at] === "u" || arg[at] === "C") { if (!rest) i++; break; }
+					if (arg[at] === "u" || arg[at] === "C" || arg[at] === "a") { if (!rest) i++; break; }
 				}
 			}
 			words = args.slice(i);
