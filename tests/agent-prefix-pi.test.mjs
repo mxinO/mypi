@@ -428,3 +428,32 @@ for (const [kind, fork, args] of [
 		assert.ok(!names(child).includes("agent"), names(child).join(","));
 	});
 }
+
+test("a child whose system messages a context handler folds together keeps its own later tool change", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "folded", prompt: "CHILD-FOLD: look." } }), () => ({ text: "started" })],
+		{ "CHILD-FOLD": [() => ({ tool: "bash", args: { command: "echo hi" } }), () => ({ text: "looked" })] },
+	);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "child-context.ts")], env: { MYPI_CHILD_CONTEXT: "collapse" } });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (folded) finished"), "the child reported");
+	const [, second] = seen["CHILD-FOLD"];
+	assert.ok(!names(second).includes("read"), `the child's tool change is undone: ${names(second)}`);
+});
+
+test("a child whose own handler changes its declarations is not given the parent's back", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "filtered", prompt: "CHILD-FILTER: look." } }), () => ({ text: "started" })],
+		{ "CHILD-FILTER": [() => ({ text: "looked" })] },
+	);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "child-context.ts")], env: { MYPI_CHILD_CONTEXT: "filter" } });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (filtered) finished"), "the child reported");
+	const [child] = seen["CHILD-FILTER"];
+	assert.ok(names(seen.parent[0]).includes("web_fetch"));
+	assert.ok(!names(child).includes("web_fetch"), `the child's filter is undone: ${names(child)}`);
+});

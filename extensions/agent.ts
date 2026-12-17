@@ -11,6 +11,7 @@
 // reasoning are in DESIGN.md ("Subagents"). The model-facing text was reviewed in four rounds by
 // Claude Sonnet, Claude Fable, GPT and Gemini; change it with the same care.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -232,12 +233,15 @@ interface Prefix {
 	/** The parent's model: a child moved to another (by an extension) sends its own prefix. */
 	model?: string;
 	marker?: number;
+	/** The marked message as pinned: a request whose marked message differs (a handler folded or changed it) is not swapped. */
+	fingerprint?: string;
 	replacement: any[];
 	/** Decided at the first request: the swap would not hold (see `pinPrefix`). */
 	disabled?: boolean;
 }
 
 const isSystem = (message: any) => message?.role === "system";
+const fingerprintOf = (message: any) => createHash("sha256").update(JSON.stringify(message)).digest("hex");
 
 /**
  * Pins `prefix` at a child's first request: its marker, or `disabled` when the swap cannot hold. A fork
@@ -247,7 +251,7 @@ const isSystem = (message: any) => message?.role === "system";
  * messages (the parent's tools it lacks are named in its first message; a call to one fails). Undefined
  * while there is no candidate yet.
  */
-export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean): Prefix | undefined {
+export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean, stored?: any): Prefix | undefined {
 	const at = messages.findIndex((message) => isSystem(message) && message.timestamp >= prefix.T0);
 	if (at === -1) return undefined;
 	const fork = !prefix.replacement.length;
@@ -257,8 +261,11 @@ export function pinPrefix(messages: any[], prefix: Prefix, compacted: boolean): 
 	// A child stopped before its first prompt went out continues with another message: no note there.
 	const next = messages[at + 1];
 	const led = next?.role === "user" && contentText(next.content ?? "").startsWith(LEAD_START);
-	const ok = led && covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
-	return ok ? { ...prefix, marker: messages[at].timestamp } : { ...prefix, disabled: true };
+	// A handler before the swap changed it from what the session holds: what it changed would be undone.
+	const fingerprint = fingerprintOf(messages[at]);
+	const unchanged = !stored || fingerprintOf(stored) === fingerprint;
+	const ok = led && unchanged && covered && parent.length > 0 && (!fork || (!compacted && at > 0 && isSystem(messages[0])));
+	return ok ? { ...prefix, marker: messages[at].timestamp, fingerprint } : { ...prefix, disabled: true };
 }
 
 /**
@@ -278,7 +285,7 @@ export function swapPrefix(messages: any[], prefix: Prefix): any[] | undefined {
 	if (prefix.disabled || prefix.marker === undefined) return undefined;
 	// By timestamp alone: no two system messages of one session are expected to share a millisecond.
 	const at = messages.findIndex((message) => isSystem(message) && message.timestamp === prefix.marker);
-	if (at === -1) return undefined;
+	if (at === -1 || (prefix.fingerprint !== undefined && fingerprintOf(messages[at]) !== prefix.fingerprint)) return undefined;
 	const swapped = [...messages.slice(0, at), ...prefix.replacement, ...messages.slice(at + 1)];
 	return isSystem(swapped[0]) ? swapped : undefined;
 }
@@ -356,7 +363,11 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 							if (prefix.model && (childCtx.model ? `${childCtx.model.provider}/${childCtx.model.id}` : undefined) !== prefix.model) return undefined;
 							if (prefix.marker === undefined) {
 								const compacted = (childCtx.sessionManager.buildContextEntries() as any[]).some((each) => each?.type === "compaction");
-								const pinned = pinPrefix(event.messages, prefix, compacted);
+								const candidate = event.messages.find((each: any) => isSystem(each) && each.timestamp >= prefix!.T0);
+								const stored = (childCtx.sessionManager.getBranch() as any[]).find(
+									(each) => each.type === "message" && isSystem(each.message) && each.message.timestamp === candidate?.timestamp,
+								)?.message;
+								const pinned = pinPrefix(event.messages, prefix, compacted, stored);
 								if (!pinned) return undefined;
 								prefix = pinned;
 								child.appendEntry(PREFIX_KIND, pinned);
