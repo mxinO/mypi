@@ -439,7 +439,9 @@ test("a child whose system messages a context handler folds together keeps its o
 	await pi.request({ type: "get_state" }, 60_000);
 	await pi.prompt("go", 60_000);
 	await until(() => said(seen.parent, "Subagent a1 (folded) finished"), "the child reported");
-	const [, second] = seen["CHILD-FOLD"];
+	const [first, second] = seen["CHILD-FOLD"];
+	// Pinned and swapped at the first request; folded only from the second on.
+	samePrefix(first, issuing(seen.parent, "CHILD-FOLD"), "first request");
 	assert.ok(!names(second).includes("read"), `the child's tool change is undone: ${names(second)}`);
 });
 
