@@ -40,6 +40,33 @@ const ends = (pi) => pi.events.filter((event) => event.type === "agent_end").len
 const names = (request) => request.tools.map((tool) => tool.function?.name ?? tool.name);
 const said = (requests, text) => requests.some((request) => JSON.stringify(request.messages).includes(text));
 
+test("a print-mode run waiting for a subagent ends on SIGTERM, through Pi's shutdown", async () => {
+	const { agent, seen } = await scripted(
+		"CHILD-TERM",
+		[() => ({ tool: "agent", args: { description: "sleeper", prompt: "CHILD-TERM: sleep." } }), () => ({ text: "started" })],
+		[() => ({ tool: "bash", args: { command: "sleep 60" } })],
+	);
+	mkdirSync(join(agent.root, "sessions"), { recursive: true });
+	const pi = spawn("pi", ["--no-extensions", "--no-mcp", "-e", REPO_DIR, "--session-dir", join(agent.root, "sessions"), "-p", "go"], {
+		cwd: agent.root,
+		env: testEnv(agent.env),
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	let stderr = "";
+	pi.stderr.on("data", (chunk) => (stderr += chunk));
+	const exited = new Promise((done) => pi.on("exit", done));
+	cleanups.push(() => pi.kill("SIGKILL"));
+	await until(() => seen.child.length >= 1 && seen.parent.length >= 2, `the child is running and the parent answered; stderr: ${stderr.slice(-1000)}`, 60_000);
+	await new Promise((resolve) => setTimeout(resolve, 1_000));
+	const started = Date.now();
+	pi.kill("SIGTERM");
+	const ended = await Promise.race([exited.then(() => true), new Promise((done) => setTimeout(() => done(false), 15_000))]);
+	assert.ok(ended, `still running ${Date.now() - started} ms after SIGTERM; stderr: ${stderr.slice(-1000)}`);
+	// Pi's signal handler exits with 143 once the session is disposed. A wait that never ends leaves
+	// that disposal hanging: the process then stays, or exits 0 only because nothing else is left.
+	assert.equal(pi.exitCode, 143, stderr.slice(-1000));
+});
+
 /** A repository with one commit, and the path mypi gives the worktree of the session's subagent `id`. */
 function repo(agent) {
 	const dir = join(agent.root, "repo");

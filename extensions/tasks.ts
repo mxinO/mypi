@@ -268,8 +268,12 @@ export default function (pi: ExtensionAPI) {
 		// SIGINT is handled for the whole run (session_start); Pi's own SIGTERM/SIGHUP handlers wait for
 		// this run, so these stop the tasks to end the wait.
 		const signals = ["SIGTERM", "SIGHUP"] as const;
+		let signalled = false;
 		const onSignal = () => {
 			for (const each of signals) process.off(each, onSignal);
+			// The wait ends now, not when the tasks are counted as stopped: a shutdown stops a subagent
+			// without a notification that would wake it again. Pi's session shutdown waits for the stops.
+			signalled = true;
 			void agents.shutdown();
 			void shells.shutdown();
 			wake();
@@ -282,7 +286,7 @@ export default function (pi: ExtensionAPI) {
 			parentWait.waiting = Date.now();
 		}
 		try {
-			while (!aborted() && !ctx.hasPendingMessages() && !printQueue.length && active()) await new Promise<void>((done) => (wake = done));
+			while (!signalled && !aborted() && !ctx.hasPendingMessages() && !printQueue.length && active()) await new Promise<void>((done) => (wake = done));
 		} finally {
 			for (const each of signals) process.off(each, onSignal);
 			if (parentWait) {
@@ -291,6 +295,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			wake = () => {};
 		}
+		if (signalled) return;
 		if (aborted()) return cut();
 		if (!printQueue.length) return;
 		return { entries: [...event.entries, ...printQueue.splice(0).map(entry)], continue: true };

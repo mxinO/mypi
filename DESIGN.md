@@ -122,7 +122,8 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   starting a run, so the interrupt holds. A `context` handler drops a duplicate when the original
   survives too. Print and JSON mode end when the run settles, so an `agent_before_settle` handler
   holds the run until the children report and hands the reports to the model; SIGINT, SIGTERM and
-  SIGHUP stop the children during that wait.
+  SIGHUP stop the children during that wait (SIGTERM and SIGHUP end it at once; Pi's shutdown waits
+  for the stops).
 - **Saved sessions.** A child's session is saved in `<parent session dir>/<parent id>.agents/`
   (Pi lists sessions one level deep, so they stay out of `/resume`), with the parent as
   `parentSession`; a parent without a session file keeps them in memory. The registry is saved as
