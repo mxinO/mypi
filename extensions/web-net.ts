@@ -190,31 +190,35 @@ async function readIdle(body: ReadableStream<Uint8Array> | null, idleMs: number,
 	}
 }
 
-/** One Responses API call to the configured endpoint; returns the final response object. The key never appears in errors. */
+/** One Responses API call to the configured endpoint; returns the final response object. It follows no redirect; the key and the provider's header values never appear in errors. */
 export async function postResponses(body: object, options: HubOptions): Promise<any> {
 	const idle = new AbortController();
 	const signals = [idle.signal, AbortSignal.timeout(options.totalMs ?? 180_000), ...(options.signal ? [options.signal] : [])];
 	const url = `${options.endpoint.replace(/\/+$/, "")}/responses`;
 	hubDispatcher ??= new EnvHttpProxyAgent();
 	const idleMs = options.idleMs ?? 60_000;
+	// The provider's header values can be secrets too (an API key header), so they are hidden like the key.
+	const hide = (text: string) => [options.key, ...Object.values(options.headers ?? {})].reduce((each, secret) => scrub(each, secret), text);
 	const waiting = setTimeout(() => idle.abort(Object.assign(new Error("it timed out"), { name: "TimeoutError" })), idleMs);
 	try {
 		const response = await fetch(url, {
 			method: "POST",
 			dispatcher: hubDispatcher,
 			signal: AbortSignal.any(signals),
+			// A redirect would resend the key and headers to wherever it points.
+			redirect: "error",
 			headers: { ...options.headers, authorization: `Bearer ${options.key}`, "content-type": "application/json", accept: "text/event-stream, application/json" },
 			body: JSON.stringify(body),
 		});
 		clearTimeout(waiting);
 		const text = await readIdle(response.body as ReadableStream<Uint8Array> | null, idleMs, idle);
 		if (!response.ok) {
-			const detail = text.replace(/\s+/g, " ").trim().slice(0, 300);
+			const detail = hide(text).replace(/\s+/g, " ").trim().slice(0, 300);
 			throw new Error(`the service returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
 		}
 		return responseOf(text);
 	} catch (error) {
-		throw new Error(scrub(reasonOf(error), options.key));
+		throw new Error(hide(reasonOf(error)));
 	} finally {
 		clearTimeout(waiting);
 	}

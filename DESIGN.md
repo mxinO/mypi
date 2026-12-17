@@ -451,10 +451,12 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
   to `endpoint`) are required; `answerModel` (default `model`), `allowedDomains` / `blockedDomains`
   for `web_fetch` are optional. mypi ships no endpoint or model. Missing settings or key are an
   error at call time; the tools are always registered, and `web_fetch` without a prompt needs none. The Responses call honours proxy variables (it is
-  the user's own endpoint); page fetches do not.
+  the user's own endpoint); page fetches do not. It follows no redirect (that would resend the key),
+  and the key and the provider's header values are scrubbed from its errors before they are cut.
+  A search whose search calls all failed is an error, not an answer.
 - **No internal fetches:** http and https only; no `localhost`, no user names in URLs; every
   resolved address is checked (private, loopback, link-local, CGNAT, benchmark, multicast and
-  reserved IPv4; IPv6 loopback, unique and link-local, site-local, multicast, and forms carrying an
+  reserved IPv4; IPv6 loopback, discard (`100::/64`), unique and link-local, site-local, multicast, and forms carrying an
   IPv4 address: mapped, compatible, NAT64, 6to4) in the connection's own lookup, so a name that
   resolves differently later cannot slip through; literal addresses are checked before the request.
   Redirects are followed by hand (at most 5), each hop checked again. Proxy variables are ignored: a
@@ -466,8 +468,12 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
   bound it.
 - **Extraction:** `linkedom` + `@mozilla/readability` + `turndown`, falling back to the whole body
   (without navigation, headers, footers, forms) when Readability finds too little; images become
-  their alt text; links are made absolute. Content a reader cannot see (`hidden`, `aria-hidden`,
-  inline `display:none` or `visibility:hidden`) is dropped; stylesheet rules are not evaluated. PDFs through `unpdf`. Images, audio, video and archives are
+  their alt text; links are made absolute, until that has added 1 MB (an empty `href` grows by the
+  whole page URL), after which links keep only their text. The title is cut at 200 characters.
+  Long runs of block siblings, and of inline siblings (wrapped in spans of 500), convert in groups,
+  as Turndown's time grows with the square of one parent's output. Content a reader cannot see
+  (`hidden`, `aria-hidden`, inline `display:none` or `visibility:hidden`, `!important` or not; a
+  hidden extra `<body>` too) is dropped; stylesheet rules are not evaluated. PDFs through `unpdf`. Images, audio, video and archives are
   refused with their type.
 - **Tables and math:** Readability drops data tables it takes for layout (every table of an arXiv
   paper) and strips a formula's LaTeX, so data tables (header cells or a caption, no nested table)

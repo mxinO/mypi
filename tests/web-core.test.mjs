@@ -68,11 +68,11 @@ test("private, local and reserved addresses are refused; public ones pass", () =
 		"192.168.1.1", "198.18.0.1", "224.0.0.1", "255.255.255.255", "192.0.2.1",
 		"::", "::1", "fc00::1", "fd12:3456::1", "fe80::1", "fec0::1", "ff02::1",
 		"::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:10.0.0.1", "::127.0.0.1",
-		"2001:0:4136:e378::1", "192.88.99.1", "64:ff9b::a9fe:a9fe", "64:ff9b::10.0.0.1", "::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1", "64:ff9b:1::a00:1", "2002:0a00:0001::1", "2002:c0a8:0101::", "[::1]", "fe80::1%eth0",
+		"2001:0:4136:e378::1", "192.88.99.1", "64:ff9b::a9fe:a9fe", "64:ff9b::10.0.0.1", "::ffff:0:a9fe:a9fe", "::ffff:0:7f00:1", "64:ff9b:1::a00:1", "2002:0a00:0001::1", "2002:c0a8:0101::", "[::1]", "fe80::1%eth0", "100::1", "100::ffff:1",
 	]) {
 		assert.ok(blockedAddress(address), `${address} is refused`);
 	}
-	for (const address of ["8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::8.8.8.8", "::ffff:0:808:808", "2002:0808:0808::1"]) {
+	for (const address of ["8.8.8.8", "1.1.1.1", "172.32.0.1", "100.128.0.1", "2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::8.8.8.8", "::ffff:0:808:808", "2002:0808:0808::1", "100:0:0:1::1"]) {
 		assert.equal(blockedAddress(address), undefined, `${address} is public`);
 	}
 	assert.ok(blockedAddress("example.com"), "a name is not an address");
@@ -134,6 +134,9 @@ test("stream and response failures throw with their message", () => {
 test("a response without a search, or without answer and sources, is an error", () => {
 	assert.throws(() => searchResultOf({ output: [searchOutput[1]] }), /without searching/);
 	assert.throws(() => searchResultOf({ output: [{ type: "web_search_call", action: {} }] }), /no answer and no sources/);
+	const answered = { type: "message", content: [{ type: "output_text", text: "made up" }] };
+	assert.throws(() => searchResultOf({ output: [{ type: "web_search_call", status: "failed" }, answered] }), /: the web search failed on the provider's side, not because of the query; retry once, and if it fails again, go on without it and say so$/);
+	assert.equal(searchResultOf({ output: [{ type: "web_search_call", status: "failed" }, { type: "web_search_call", status: "completed" }, answered] }).answer, "made up");
 });
 
 test("requests carry the filters, sources and streaming, and never tools for answers", () => {
@@ -408,4 +411,46 @@ test("text a reader cannot see is dropped", () => {
 	assert.match(markdown, /Shown ONE/);
 	assert.match(markdown, /Shown TWO/);
 	assert.match(markdown, /Shown THREE/);
+	const spaced = htmlToMarkdown(`<html><body><p>Shown ONE.</p><p style="display:none ! important">HIDDEN5</p></body></html>`, "https://x.example/").markdown;
+	assert.doesNotMatch(spaced, /HIDDEN/);
+	// A second body is merged into the first before the hidden pass, so a hidden one is dropped instead.
+	const bodies = htmlToMarkdown(`<html><body><p>Shown ONE.</p></body><meta charset="utf-8"><body hidden><p>HIDDEN6</p></body><body style="display:none"><p>HIDDEN7</p></body></html>`, "https://x.example/").markdown;
+	assert.doesNotMatch(bodies, /HIDDEN/);
+	assert.match(bodies, /Shown ONE/);
+});
+
+test("a page's title is clamped", () => {
+	const { title } = htmlToMarkdown(`<html><head><title>${"Long  title ".repeat(5000)}</title></head><body><p>Text.</p></body></html>`, "https://x.example/");
+	assert.equal(title.length, 201);
+	assert.ok(title.startsWith("Long title Long title"));
+	assert.ok(title.endsWith("…"));
+	// A blank article title falls back to the page's <title>.
+	assert.equal(htmlToMarkdown(`<html><head><title>Page  title</title></head><body><article><h1> </h1>${paragraph(1)}${paragraph(2)}</article></body></html>`, "https://x.example/").title, "Page title");
+	assert.equal(htmlToMarkdown(`<html><head><title> Short </title></head><body><p>Text.</p></body></html>`, "https://x.example/").title, "Short");
+});
+
+test("empty links on a page with a long URL cannot blow up the markdown", () => {
+	const url = `https://x.example/${"a".repeat(2000)}`;
+	const started = Date.now();
+	const { markdown } = htmlToMarkdown(`<html><body>${'<p><a href="">x</a></p>'.repeat(3000)}</body></html>`, url);
+	assert.ok(Date.now() - started < 5000, `${Date.now() - started}ms`);
+	// Each link would grow by the whole URL: 6 MB. Past 1 MB of growth, links keep only their text.
+	assert.ok(markdown.length < 1_200_000, `${markdown.length} characters`);
+	const lines = markdown.split("\n\n");
+	assert.equal(lines.length, 3000);
+	assert.equal(lines[0], `[x](${url})`);
+	assert.equal(lines.at(-1), "x");
+	// Past the cap, a link that is already absolute adds nothing and keeps its URL.
+	const mixed = htmlToMarkdown(`<html><body>${'<p><a href="">x</a></p>'.repeat(1000)}<p><a href="https://y.example/z">y</a></p><p><a href="/rel">r</a></p></body></html>`, url).markdown.split("\n\n");
+	assert.deepEqual(mixed.slice(-2), ["[y](https://y.example/z)", "r"]);
+});
+
+test("a paragraph of thousands of links converts in seconds, whole and in order", () => {
+	const started = Date.now();
+	const { markdown } = htmlToMarkdown(`<html><body><p>${Array.from({ length: 20_000 }, (_, index) => `<a href="/l${index}">w${index}</a> `).join("")}</p></body></html>`, "https://x.example/");
+	// One conversion of the paragraph took 15 s here; in spans of 500 links, about 2.
+	assert.ok(Date.now() - started < 6000, `${Date.now() - started}ms`);
+	assert.equal(markdown.split("\n").length, 1, "one paragraph");
+	assert.ok(markdown.startsWith("[w0](https://x.example/l0) [w1](https://x.example/l1) "), markdown.slice(0, 80));
+	assert.ok(markdown.endsWith("[w19999](https://x.example/l19999)"), markdown.slice(-80));
 });

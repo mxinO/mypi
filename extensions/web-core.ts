@@ -169,7 +169,7 @@ export function blockedAddress(address: string): string | undefined {
 		(g[0] === 0x2001 && g[1] === 0x0db8) || // 2001:db8::/32 documentation
 		(g[0] === 0x2001 && g[1] === 0) || // 2001::/32 Teredo
 		(g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) || // 64:ff9b:1::/48 local-use NAT64
-		(g[0] === 0x100 && zeros(4)); // 100::/64 discard
+		(g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] === 0); // 100::/64 discard
 	return private6 ? "a private, local or reserved address" : undefined;
 }
 
@@ -283,7 +283,10 @@ export function answerOf(response: any): string {
 
 /** A web search response's answer and sources: cited ones first, then those the search returned. */
 export function searchResultOf(response: any): SearchResult {
-	if (!response.output.some((item: any) => item?.type === "web_search_call")) throw new Error("the model answered without searching; try a more specific query");
+	const calls = response.output.filter((item: any) => item?.type === "web_search_call");
+	if (!calls.length) throw new Error("the model answered without searching; try a more specific query");
+	// A call without a status is taken as done; one that failed or never finished found nothing.
+	if (!calls.some((call: any) => call.status === undefined || call.status === "completed")) throw new Error("the web search failed on the provider's side, not because of the query; retry once, and if it fails again, go on without it and say so");
 	const sources: Source[] = [];
 	const seen = new Set<string>();
 	const add = (url: unknown, title: unknown) => {
@@ -561,6 +564,10 @@ function tables(service: TurndownService) {
 	});
 }
 
+/** Characters of a page title that are shown. */
+const TITLE_CHARS = 200;
+/** Characters that making a page's links absolute may add, in all. */
+const LINK_GROWTH = 1_000_000;
 /** Sibling nodes converted together. Turndown's time grows with the square of one conversion's output. */
 const GROUP = 500;
 /** Wrappers whose children convert the same alone: no markers, fences or numbering of their own. */
@@ -573,9 +580,44 @@ const BLOCKS = new Set(["p", "div", "section", "article", "h1", "h2", "h3", "h4"
  * items or table rows) below plain single-child wrappers is converted in groups, so a big page takes
  * seconds, not minutes. Anything else is converted whole, as is a small page.
  */
+/** Inline elements: a run of them (and text) under one parent converts as one stretch of text. */
+const INLINE = new Set(["a", "abbr", "b", "bdi", "bdo", "br", "cite", "code", "del", "dfn", "em", "font", "i", "img", "ins", "kbd", "label", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr"]);
+
+/**
+ * Splits each run of more than GROUP inline siblings into spans of GROUP, again until a run is short:
+ * Turndown joins one parent's children with a copy of the output so far, so a paragraph of 20,000
+ * links took 15 s. A span adds no markdown of its own.
+ */
+function chunkInline(root: any): void {
+	const inline = (node: any) => node.nodeType !== 1 || INLINE.has(node.localName);
+	for (const element of [root, ...root.querySelectorAll("*")]) {
+		if (element.childNodes.length <= GROUP) continue;
+		const runs: any[][] = [];
+		let run: any[] = [];
+		for (const node of Array.from(element.childNodes) as any[]) {
+			if (inline(node)) run.push(node);
+			else if (run.length) (runs.push(run), (run = []));
+		}
+		if (run.length) runs.push(run);
+		for (let nodes of runs) {
+			while (nodes.length > GROUP) {
+				const spans: any[] = [];
+				for (let start = 0; start < nodes.length; start += GROUP) {
+					const span = element.ownerDocument.createElement("span");
+					nodes[start].before(span);
+					for (const node of nodes.slice(start, start + GROUP)) span.appendChild(node);
+					spans.push(span);
+				}
+				nodes = spans;
+			}
+		}
+	}
+}
+
 function convert(root: any, html: string): string {
 	const service = turndown();
 	if (!root) return service.turndown(html);
+	chunkInline(root);
 	const blank = (node: any) => node.nodeType !== 1 && !node.textContent.trim();
 	let parent = root;
 	while (PLAIN.has(parent.localName) && parent.children.length === 1 && [...parent.childNodes].every((each: any) => each.nodeType === 1 || blank(each))) parent = parent.children[0];
@@ -593,7 +635,7 @@ function convert(root: any, html: string): string {
 
 const tidy = (markdown: string) => markdown.replace(/\n{3,}/g, "\n\n").trim();
 
-const HIDDEN_STYLE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i;
+const HIDDEN_STYLE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)/i;
 
 
 /**
@@ -607,6 +649,11 @@ export function htmlToMarkdown(html: string, url: string): { title?: string; mar
 	// empty), so every body's content is gathered into the first.
 	const [body, ...extra] = [...document.querySelectorAll("body")];
 	for (const other of extra) {
+		// A hidden one is dropped; it is not merged into a visible one first.
+		if (other.hasAttribute("hidden") || other.getAttribute("aria-hidden") === "true" || HIDDEN_STYLE.test(other.getAttribute("style") ?? "")) {
+			other.remove();
+			continue;
+		}
 		// One at a time: spreading 200k children into one call overflows the stack.
 		while (other.firstChild) body.appendChild(other.firstChild);
 		other.remove();
@@ -617,14 +664,26 @@ export function htmlToMarkdown(html: string, url: string): { title?: string; mar
 		if (HIDDEN_STYLE.test(node.getAttribute("style") ?? "")) node.remove();
 	}
 	// Links the model can follow: absolute http(s), without tooltip titles; others keep only their text.
+	// Making a link absolute can lengthen it by the whole page URL (an empty href), so what that adds
+	// is capped at LINK_GROWTH. Past it, an absolute http(s) link is kept as written, and a relative one
+	// keeps only its text.
+	let growth = 0;
+	const web = (target: URL | undefined) => target && (target.protocol === "http:" || target.protocol === "https:");
 	for (const link of document.querySelectorAll("a[href]")) {
 		link.removeAttribute("title");
+		const href = link.getAttribute("href")!;
 		let target: URL | undefined;
 		try {
-			target = new URL(link.getAttribute("href")!, url);
+			target = growth <= LINK_GROWTH ? new URL(href, url) : new URL(href);
 		} catch {}
-		if (target && (target.protocol === "http:" || target.protocol === "https:")) link.setAttribute("href", target.toString());
-		else link.removeAttribute("href");
+		if (!web(target)) link.removeAttribute("href");
+		else if (growth > LINK_GROWTH) continue;
+		else {
+			const absolute = target!.toString();
+			growth += Math.max(0, absolute.length - href.length);
+			if (growth <= LINK_GROWTH) link.setAttribute("href", absolute);
+			else if (!web(URL.parse(href) ?? undefined)) link.removeAttribute("href");
+		}
 	}
 	// A list item's own bullet glyph, which some pages (arXiv) write as text, would print twice.
 	for (const item of document.querySelectorAll("li")) {
@@ -674,7 +733,9 @@ export function htmlToMarkdown(html: string, url: string): { title?: string; mar
 				.replace(new RegExp(` ?${MATH_MARK}(\\d+)X ?`, "g"), (whole: string, index: string) => restore(formulas, index) ?? whole)
 		: undefined;
 	const markdown = tidy(convert(content === undefined ? document.body : parseHTML(`<html><body>${content}</body></html>`).document.body, html));
-	return { title: article?.title?.trim() || title, markdown: markdown || `(${url} has no readable text)` };
+	// A title is shown whole, before the preview cut, so it is clamped like a line of text.
+	const shownTitle = [article?.title, title].map((each) => (each ?? "").replace(/\s+/g, " ").trim()).find(Boolean);
+	return { title: shownTitle ? (shownTitle.length > TITLE_CHARS ? `${shownTitle.slice(0, TITLE_CHARS)}…` : shownTitle) : undefined, markdown: markdown || `(${url} has no readable text)` };
 }
 
 /** A PDF's text, page by page, up to PDF_PAGES pages. */
