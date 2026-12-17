@@ -336,3 +336,19 @@ test("a fresh child of a parent whose date is another day's sends its own prompt
 	assert.match(text(child.messages[0]), /You are a subagent/);
 	assert.equal(text(child.messages[1]), "CHILD-DATED: look.");
 });
+
+test("a direct MCP tool of the parent is named unavailable to the child, and fails there", async () => {
+	const { agent, seen } = await scripted(
+		[() => ({ tool: "agent", args: { description: "mcp", prompt: "CHILD-MCP: ping." } }), () => ({ text: "started" })],
+		{ "CHILD-MCP": [() => ({ tool: "mcp__fake__ping", args: {} }), () => ({ text: "pinged" })] },
+	);
+	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "tool-switch.ts")] });
+	cleanups.push(() => pi.close());
+	await pi.request({ type: "get_state" }, 60_000);
+	await pi.prompt("go", 60_000);
+	await until(() => said(seen.parent, "Subagent a1 (mcp) finished"), "the child reported");
+	const [first, second] = seen["CHILD-MCP"];
+	assert.ok(names(first).includes("mcp__fake__ping"), "the parent's MCP tool is not declared");
+	assert.match(text(first.messages[1]), /The tools [^\]]*mcp__fake__ping[^\]]* are listed but not available to you/);
+	assert.equal(lastToolResult(second), "Tool mcp__fake__ping not found");
+});

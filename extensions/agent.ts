@@ -39,6 +39,8 @@ import { childWaits, cliPath, forkSeed, KIND, leadNote, name, notes, PREFIX_KIND
 export const TOOLS = ["agent", "agent_send"];
 /** Set in a child's flags, so its own mypi extension knows it is a child. */
 export const CHILD_FLAG = "mypi-subagent";
+// Pi's MCP resource tools (core/mcp-servers.js, not exported; Pi is pinned, see package.json).
+const MCP_RESOURCE_TOOLS = ["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"];
 const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
 // Children past this many wait for a slot.
 const MAX_RUNNING = 8;
@@ -364,6 +366,10 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 		record.model = `${resolved.model.provider}/${resolved.model.id}`;
 		record.thinking ??= resolved.thinkingLevel;
 
+		// The parent's active tools, so `--tools` and runtime narrowing carry over; a continued run also
+		// loses what the parent has turned off since.
+		const allowlist = record.tools.filter((tool) => pi.getActiveTools().includes(tool));
+
 		let sessionManager = memory.get(record.id);
 		let fresh = false;
 		if (!sessionManager && record.file && existsSync(record.file)) sessionManager = SessionManager.open(record.file, dirname(record.file));
@@ -390,10 +396,8 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					sessionStartEvent: options.sessionStartEvent,
 					model: resolved.model,
 					thinkingLevel: (record.thinking as any) ?? resolved.thinkingLevel,
-					// The parent's active tools, so `--tools` and runtime narrowing carry over; a continued run
-					// also loses what the parent has turned off since. `--exclude-tools` also covers MCP tools,
-					// which the allowlist leaves out.
-					tools: record.tools.filter((tool) => pi.getActiveTools().includes(tool)),
+					// `--exclude-tools` also covers MCP tools, which the allowlist leaves out.
+					tools: allowlist,
 					excludeTools: [...TOOLS, ...cli.excludeTools],
 				})),
 				services,
@@ -430,9 +434,10 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 			const own = session.getActiveToolNames();
 			if (declared.length && own.every((tool) => declared.includes(tool))) {
 				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), replacement: plan.replacement } satisfies Prefix);
-				// MCP tools register after this (they would be listed though the child gets them); a declared
-				// MCP tool the child lacks fails like any other.
-				const unavailable = declared.filter((tool) => !own.includes(tool) && !tool.startsWith("mcp__"));
+				// Outside the allowlist (Pi activates no direct `mcp__` tool for an allowlisted child), or in it
+				// but not registered here (the goal tools), except the MCP resource tools, which register when a
+				// server connects, after this.
+				const unavailable = declared.filter((tool) => !allowlist.includes(tool) || (!own.includes(tool) && !MCP_RESOURCE_TOOLS.includes(tool)));
 				lead = leadNote(record.fork, childNote({ ...record, fork: undefined }), unavailable);
 			}
 		}
@@ -595,8 +600,9 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					status: "queued",
 					runs: 0,
 					owner: hub.owner,
-					// MCP tools are left out: one `mcp__` name in an allowlist makes Pi drop every other MCP tool,
-					// so the child's MCP follows the settings and `--no-mcp` instead.
+					// MCP tools are left out: one `mcp__` name in an allowlist makes Pi drop every other MCP tool.
+					// So a child has no direct MCP tool (Pi keeps them registered, inactive, under an allowlist);
+					// deferred ones it can still reach through tool_search or codemode.
 					tools: pi.getActiveTools().filter((tool) => !TOOLS.includes(tool) && !tool.startsWith("mcp__") && !(params.read_only && WRITE_TOOLS.includes(tool))),
 					fork: params.fork || undefined,
 					readOnly: params.read_only || undefined,
