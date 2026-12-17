@@ -107,9 +107,9 @@ function unwrap(argv: string[]): Program {
 			let i = 0;
 			for (; i < args.length && (args[i].startsWith("-") || ASSIGNMENT.test(args[i])); i++) {
 				if (args[i] === "--") { i++; break; }
-				// The split string's words come first; the arguments after it follow them.
-				if (args[i] === "-S" || args[i] === "--split-string") return { args: [], layers: layers + 1, split: args.slice(i + 1).join(" ") };
-				if (args[i].startsWith("--split-string=")) return { args: [], layers: layers + 1, split: [args[i].slice(15), ...args.slice(i + 1)].join(" ") };
+				// The split string's words come first; the arguments after it follow them unsplit.
+				if (args[i] === "-S" || args[i] === "--split-string") return { args: [], layers: layers + 1, split: splitThen(args[i + 1] ?? "", args.slice(i + 2)) };
+				if (args[i].startsWith("--split-string=")) return { args: [], layers: layers + 1, split: splitThen(args[i].slice(15), args.slice(i + 1)) };
 				if (args[i] === "-u" || args[i] === "-C" || args[i] === "--unset" || args[i] === "--chdir") i++;
 			}
 			words = args.slice(i);
@@ -118,6 +118,11 @@ function unwrap(argv: string[]): Program {
 		}
 	}
 	return { args: [], layers: MAX_DEPTH + 1 };
+}
+
+/** `env -S`'s split string, then the arguments after it, each quoted to stay one word. */
+function splitThen(split: string, rest: string[]): string {
+	return [split, ...rest.map((arg) => `'${arg.replace(/'/g, "'\\''")}'`)].join(" ");
 }
 
 function isForcedRm(argv: string[], depth: number): boolean {

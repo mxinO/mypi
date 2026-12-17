@@ -135,11 +135,13 @@ test("forced rm the Codex review found unblocked is blocked", () => {
 		"env -S rm -f x",
 		"env -S 'rm -f' x",
 		"env --split-string=rm -f x",
+		"env -S 'sh -c' 'rm -rf x'",
+		"env -S \"bash -c\" \"rm -rf x\"",
 		"echo $((1 + $(rm -f x; echo 2)))",
 		"(( n = $(rm -rf x; echo 1) ))",
 		"cat <<EOF\n$((1 + `rm -f x`))\nEOF",
 	]) assert.equal(hasForcedRm(script), true, JSON.stringify(script));
-	for (const script of ["ls &>/dev/null -f x", "bash -C ./x.sh", "env -S 'ls -f' x", "echo $((1 + $(echo 2)))"]) {
+	for (const script of ["ls &>/dev/null -f x", "bash -C ./x.sh", "env -S 'ls -f' x", "env -S echo 'rm -f x'", "env -S echo \"it's rm -f\"", "echo $((1 + $(echo 2)))"]) {
 		assert.equal(hasForcedRm(script), false, script);
 	}
 });
