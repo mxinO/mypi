@@ -255,6 +255,90 @@ test("a page Readability cannot read falls back to the whole body, without scrip
 	assert.doesNotMatch(markdown, /secret|p\{\}/);
 });
 
+const article = (inner) => `<html><head><title>Paper</title></head><body><nav><a href="/">Home</a></nav><article><h1>Paper</h1>${Array.from({ length: 8 }, (_, index) => paragraph(index)).join("")}${inner}${Array.from({ length: 8 }, (_, index) => paragraph(index + 8)).join("")}</article></body></html>`;
+
+// Measured on an arXiv paper: Readability dropped all ten data tables and kept only their captions.
+test("a data table in an article survives as a markdown table", () => {
+	const table = `<figure><figcaption>Table 1: Models per step.</figcaption><table><thead><tr><th>Step</th><th>Models</th></tr></thead>
+		<tbody><tr><td>On the Hub</td><td>3,230,084</td></tr><tr><td>Curated</td><td>50,000</td></tr></tbody></table></figure>`;
+	const { markdown } = htmlToMarkdown(article(table), "https://x.example/");
+	assert.match(markdown, /Paragraph 15 explains/, "the article itself was chosen");
+	assert.match(markdown, /Table 1: Models per step\.\n\n\| Step \| Models \|\n\| --- \| --- \|\n\| On the Hub \| 3,230,084 \|\n\| Curated \| 50,000 \|/);
+	assert.doesNotMatch(markdown, /MYPI/);
+	// A page cannot write a marker that would copy a table many times.
+	const forged = htmlToMarkdown(article(`${table}${"<p>MYPITABLE0X</p>".repeat(50)}`), "https://x.example/").markdown;
+	assert.equal(forged.match(/\| On the Hub \|/g)?.length, 1);
+});
+
+test("tables: no header row gets an empty one, spans add no cells, cells keep to one line", () => {
+	const md = (body) => htmlToMarkdown(`<html><body>${body}</body></html>`, "https://x.example/").markdown;
+	assert.equal(md("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"),
+		"|     |     |\n| --- | --- |\n| a | b |\n| c | d |");
+	// A page's colspan must not multiply cells; a short row is padded to the table's width.
+	assert.equal(md('<table><tr><th>x</th><th>y</th></tr><tr><td colspan="100000">wide</td></tr></table>'),
+		"| x | y |\n| --- | --- |\n| wide |     |");
+	assert.equal(md("<table><tr><th>k</th><th>v</th></tr><tr><td>a|b</td><td><ul><li>one</li><li>two</li></ul></td></tr></table>"),
+		"| k | v |\n| --- | --- |\n| a\\|b | - one - two |");
+});
+
+test("a blank first row does not take the header's place", () => {
+	const md = (body) => htmlToMarkdown(`<html><body>${body}</body></html>`, "https://x.example/").markdown;
+	assert.equal(md("<table><tr></tr><tr><th>a<th>b</tr><tr><td>1<td>2</tr></table>"), "| a | b |\n| --- | --- |\n| 1 | 2 |");
+	assert.equal(md("<table><thead><tr></tr></thead><tbody><tr><th>a<th>b</tr><tr><td>1<td>2</tr></tbody></table>"), "| a | b |\n| --- | --- |\n| 1 | 2 |");
+});
+
+test("a table too wide to pad is read as text, not multiplied", () => {
+	// One wide row padding thousands of short ones turned 20 KB of HTML into 24 MB, and larger into a crash.
+	const wide = `<tr>${"<td>w</td>".repeat(2000)}</tr>`;
+	const { markdown } = htmlToMarkdown(`<html><body><table>${wide}${"<tr><td>s</td></tr>".repeat(2000)}</table></body></html>`, "https://x.example/");
+	assert.ok(markdown.length < 100_000, `${markdown.length} characters`);
+	assert.doesNotMatch(markdown, /\| --- \|/);
+});
+
+test("a table that only lays a page out is unwrapped into its text", () => {
+	const md = (body) => htmlToMarkdown(`<html><body>${body}</body></html>`, "https://x.example/").markdown;
+	assert.equal(md("<table><tr><td>left</td><td>right</td></tr></table>"), "left\n\nright", "one row");
+	assert.equal(md("<table><tr><td>top</td></tr><tr><td>bottom</td></tr></table>"), "top\n\nbottom", "one column");
+	const nested = md("<table><tr><td><table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></td><td>side</td></tr><tr><td>x</td><td>y</td></tr></table>");
+	assert.match(nested, /\| a \| b \|\n\| --- \| --- \|\n\| 1 \| 2 \|/, "the inner table stays a table");
+	assert.doesNotMatch(nested, /\| side/, "the outer one is unwrapped");
+});
+
+test("a table of thousands of rows converts in seconds", () => {
+	const rows = Array.from({ length: 5000 }, (_, index) => `<tr><td>row ${index}</td><td>${index * 2}</td></tr>`).join("");
+	const started = Date.now();
+	const { markdown } = htmlToMarkdown(`<html><body><table><tr><th>name</th><th>value</th></tr>${rows}</table></body></html>`, "https://x.example/");
+	assert.ok(Date.now() - started < 8000, `${Date.now() - started}ms`);
+	const lines = markdown.split("\n");
+	assert.equal(lines.length, 5002);
+	assert.equal(lines.at(-1), "| row 4999 | 9998 |");
+});
+
+test("math becomes its LaTeX source, inline or displayed, in an article too", () => {
+	const math = `<p>It compresses weights <math alttext="2\\times" display="inline"><mn>2</mn><mo>×</mo></math> into a latent.</p>
+		<math display="block"><semantics><mi>L</mi><annotation encoding="application/x-tex">\\mathcal{L}(\\phi)</annotation></semantics></math>
+		<p>Wikipedia: <math data-mw='{"name":"math","body":{"extsrc":"d_{\\\\text{emb}}"}}'><mi>d</mi></math> here.</p>`;
+	const { markdown } = htmlToMarkdown(article(math), "https://x.example/");
+	assert.match(markdown, /compresses weights \$2\\times\$ into a latent/);
+	assert.match(markdown, /\n\$\$\\mathcal\{L\}\(\\phi\)\$\$\n/);
+	assert.match(markdown, /Wikipedia: \$d_\{\\text\{emb\}\}\$ here/);
+	assert.doesNotMatch(markdown, /MYPI/);
+	const md = (body) => htmlToMarkdown(`<html><body>${body}</body></html>`, "https://x.example/").markdown;
+	assert.equal(md('<p>Energy: <math alttext="E=mc^2"></math>.</p>'), "Energy: $E=mc^2$.", "a formula with only its source");
+	assert.equal(md(`<p>f: <math alttext="${"x".repeat(1001)}"><mi>y</mi></math></p>`), "f: $y$", "an overlong source falls back to what is shown");
+});
+
+test("a page parsed into two bodies is read whole, and a written bullet is not printed twice", () => {
+	// Measured on The Verge: stray markup made the parser open a second, full <body> after an empty one.
+	const { markdown } = htmlToMarkdown(`<html><head></head><body></body><meta charset="utf-8"><body><main>${Array.from({ length: 3 }, (_, index) => paragraph(index)).join("")}<ul><li><span>•</span><p>Popularity: downloads</p></li></ul></main></body></html>`, "https://x.example/");
+	assert.match(markdown, /Paragraph 2 explains/);
+	assert.match(markdown, /-\s+Popularity: downloads/);
+	assert.doesNotMatch(markdown, /•/);
+	// Gathered one child at a time: spreading 200k children into one call overflowed the stack.
+	const many = htmlToMarkdown(`<html><body></body><meta charset="utf-8"><body>${"<p>x</p>".repeat(200_000)}</body></html>`, "https://x.example/").markdown;
+	assert.equal(many.split("\n\n").length, 200_000);
+});
+
 /** A one-page PDF with `text`, with a correct cross-reference table. */
 function pdf(text) {
 	const objects = [
