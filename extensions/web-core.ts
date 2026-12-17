@@ -3,6 +3,7 @@
 //
 // The model-facing text was reviewed by Claude Sonnet, Claude Fable, GPT and Gemini; change it with
 // the same care.
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { Readability } from "@mozilla/readability";
@@ -413,8 +414,42 @@ export function charsetOf(contentType: string | null, bytes: Uint8Array, html = 
 
 export const decode = (bytes: Uint8Array, contentType: string | null, html = true) => new TextDecoder(charsetOf(contentType, bytes, html)).decode(bytes);
 
+/** The longest formula source used; a longer one is shown as the page renders it. */
+const MATH_CHARS = 1000;
+
+/** Wikipedia keeps a formula's source in its data-mw attribute rather than in the MathML. */
+const wikiTex = (node: any): string | undefined => {
+	try {
+		const source = JSON.parse(node.getAttribute("data-mw") ?? "")?.body?.extsrc;
+		return typeof source === "string" ? source : undefined;
+	} catch {
+		return undefined;
+	}
+};
+
+const isMath = (node: any) => String(node.nodeName).toLowerCase() === "math";
+
+/**
+ * A formula as its LaTeX source, which arXiv, Wikipedia and MathJax pages carry; the rendered MathML text
+ * alone reads as a jumble of symbols. The source is page text a reader does not see, like an image's alt
+ * text, so one too long to be a formula falls back to what the page shows.
+ */
+function mathMarkdown(node: any): string {
+	const source = (node.getAttribute("alttext") || node.querySelector("annotation[encoding='application/x-tex']")?.textContent || wikiTex(node) || "").trim();
+	const tex = source && source.length <= MATH_CHARS ? source : (node.textContent ?? "").replace(/\s+/g, " ").trim();
+	if (!tex) return "";
+	return node.getAttribute("display") === "block" ? `\n\n$$${tex}$$\n\n` : `$${tex}$`;
+}
+
 const turndown = () => {
-	const service = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced", bulletListMarker: "-" });
+	const service = new TurndownService({
+		headingStyle: "atx",
+		codeBlockStyle: "fenced",
+		bulletListMarker: "-",
+		// Turndown hands an element with no text here, never to a rule: a formula carrying only its
+		// alttext. It is read when the service is built, so it is set here rather than after.
+		blankReplacement: (_content, node: any) => (isMath(node) ? mathMarkdown(node) : node.isBlock ? "\n\n" : ""),
+	});
 	service.remove(["script", "style", "noscript", "template", "iframe"] as any);
 	// Images cost context and the model cannot see them: keep only a description.
 	service.addRule("images", {
@@ -429,15 +464,109 @@ const turndown = () => {
 		filter: (node: any) => node.nodeName === "A" && !(node.textContent ?? "").trim() && !node.querySelector?.("img[alt]:not([alt=''])"),
 		replacement: () => "",
 	});
+	service.addRule("math", { filter: isMath, replacement: (_content, node: any) => mathMarkdown(node) });
+	tables(service);
 	return service;
 };
+
+/**
+ * Tables as markdown tables (the GitHub kind). A table that only lays a page out (a table inside a
+ * table, a single row, or a single column) is unwrapped into its text instead. Spans are ignored: markdown
+ * has none, and a page's colspan must not multiply cells. A cell's own blocks and lists join on one line.
+ */
+/** The widest, and the most cells, a markdown table is written for; past them it is read as text. */
+const TABLE_COLUMNS = 64;
+const TABLE_CELLS = 200_000;
+
+function tables(service: TurndownService) {
+	const layouts = new WeakMap<object, boolean>();
+	const rowText = new WeakMap<object, string>();
+	const tableOf = (node: any) => {
+		let parent = node.parentNode;
+		while (parent && parent.nodeName !== "TABLE") parent = parent.parentNode;
+		return parent;
+	};
+	// Turndown's own DOM, whose child lists are array-like but not iterable.
+	const kids = (node: any): any[] => Array.from(node.childNodes ?? []);
+	const cellsOf = (row: any): any[] => kids(row).filter((cell) => cell.nodeName === "TD" || cell.nodeName === "TH");
+	// Asked once per row, so remembered per table: walking the table each time took 13 seconds at 5,000 rows.
+	const rowLists = new WeakMap<object, any[]>();
+	const widths = new WeakMap<object, number>();
+	const rowsOf = (table: any): any[] => {
+		let rows = rowLists.get(table);
+		if (!rows) {
+			// Rows without cells are left out: Turndown skips them, and a blank first row would otherwise
+			// take the header's place and lose the separator line.
+			rows = kids(table)
+				.flatMap((child) => (child.nodeName === "TR" ? [child] : ["THEAD", "TBODY", "TFOOT"].includes(child.nodeName) ? kids(child).filter((row) => row.nodeName === "TR") : []))
+				.filter((row) => cellsOf(row).length > 0);
+			rowLists.set(table, rows);
+		}
+		return rows;
+	};
+	const columns = (table: any): number => {
+		const known = widths.get(table);
+		if (known !== undefined) return known;
+		const width: number = rowsOf(table).reduce((most: number, row) => Math.max(most, cellsOf(row).length), 0);
+		widths.set(table, width);
+		return width;
+	};
+	const layout = (table: any): boolean => {
+		if (!table) return true;
+		let known = layouts.get(table);
+		if (known === undefined) {
+			// Past the budget, padding every short row to the widest one would multiply a small page into
+			// megabytes (measured: 20 KB of HTML into 24 MB), so such a table is read as text.
+			known = rowsOf(table).length < 2 || columns(table) < 2 || columns(table) > TABLE_COLUMNS
+				|| rowsOf(table).length * columns(table) > TABLE_CELLS || table.querySelector("table") !== null;
+			layouts.set(table, known);
+		}
+		return known;
+	};
+	const line = (count: number, text: string) => `|${` ${text} |`.repeat(count)}`;
+	service.addRule("tableCell", {
+		filter: ["th", "td"],
+		replacement: (content, node: any) =>
+			layout(tableOf(node)) ? `\n\n${content}\n\n` : ` ${content.replace(/\s+/g, " ").replace(/\|/g, "\\|").trim()} |`,
+	});
+	service.addRule("tableRow", {
+		filter: "tr",
+		replacement: (content, node: any) => {
+			const table = tableOf(node);
+			if (layout(table)) return `\n\n${content}\n\n`;
+			const count = columns(table);
+			const row = `|${content}${"     |".repeat(Math.max(0, count - cellsOf(node).length))}`;
+			let text = `\n${row}`;
+			if (rowsOf(table)[0] === node) {
+				const heading = node.parentNode.nodeName === "THEAD" || cellsOf(node).every((cell) => cell.nodeName === "TH");
+				text = heading ? `\n${row}\n${line(count, "---")}` : `\n${line(count, "   ")}\n${line(count, "---")}\n${row}`;
+			}
+			// Kept for the table to join once: Turndown's own joining grows with the square of the output,
+			// which took 13 seconds for a table of 5,000 rows.
+			rowText.set(node, text);
+			return "";
+		},
+	});
+	service.addRule("tableSection", { filter: ["thead", "tbody", "tfoot"], replacement: (content) => content });
+	service.addRule("tableColumns", { filter: ["colgroup", "col"] as any, replacement: () => "" });
+	service.addRule("tableCaption", { filter: "caption", replacement: () => "" });
+	service.addRule("table", {
+		filter: "table",
+		replacement: (content, node: any) => {
+			if (layout(node)) return `\n\n${content}\n\n`;
+			const caption = (node.querySelector("caption")?.textContent ?? "").replace(/\s+/g, " ").trim();
+			const rows = rowsOf(node).map((row) => rowText.get(row) ?? "").join("");
+			return `\n\n${caption ? `${caption}\n\n` : ""}${rows.trim()}\n\n`;
+		},
+	});
+}
 
 /** Sibling nodes converted together. Turndown's time grows with the square of one conversion's output. */
 const GROUP = 500;
 /** Wrappers whose children convert the same alone: no markers, fences or numbering of their own. */
-const PLAIN = new Set(["body", "div", "main", "article", "section", "table", "thead", "tbody", "ul"]);
+const PLAIN = new Set(["body", "div", "main", "article", "section", "ul"]);
 /** Children that each make their own block, so groups of them join with a blank line. */
-const BLOCKS = new Set(["p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "table", "ul", "ol", "dl", "li", "tr", "hr", "figure"]);
+const BLOCKS = new Set(["p", "div", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "table", "ul", "ol", "dl", "li", "hr", "figure"]);
 
 /**
  * The markdown of `root`'s content. A long run of block siblings (a page of thousands of paragraphs, list
@@ -464,14 +593,24 @@ function convert(root: any, html: string): string {
 
 const tidy = (markdown: string) => markdown.replace(/\n{3,}/g, "\n\n").trim();
 
-/**
- * An HTML page as markdown: Readability's article when it found one holding at least half the page's
- * visible text, else the whole body without scripts, styles and images.
- */
 const HIDDEN_STYLE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/i;
 
+
+/**
+ * An HTML page as markdown: Readability's article when it found one holding at least half the page's
+ * visible text, else the whole body without scripts, styles and images. Tables become markdown tables
+ * and math its LaTeX.
+ */
 export function htmlToMarkdown(html: string, url: string): { title?: string; markdown: string } {
 	const { document } = parseHTML(html);
+	// Stray markup can make the parser open a second <body> (measured: The Verge's first one came out
+	// empty), so every body's content is gathered into the first.
+	const [body, ...extra] = [...document.querySelectorAll("body")];
+	for (const other of extra) {
+		// One at a time: spreading 200k children into one call overflows the stack.
+		while (other.firstChild) body.appendChild(other.firstChild);
+		other.remove();
+	}
 	for (const node of document.querySelectorAll("script, style, noscript, svg, template, iframe, nav, [role=navigation], [aria-hidden=true], [hidden]")) node.remove();
 	// Text a reader cannot see is dropped too, so a page cannot hide words meant only for the model.
 	for (const node of document.querySelectorAll("[style]")) {
@@ -487,19 +626,54 @@ export function htmlToMarkdown(html: string, url: string): { title?: string; mar
 		if (target && (target.protocol === "http:" || target.protocol === "https:")) link.setAttribute("href", target.toString());
 		else link.removeAttribute("href");
 	}
+	// A list item's own bullet glyph, which some pages (arXiv) write as text, would print twice.
+	for (const item of document.querySelectorAll("li")) {
+		const first = item.firstElementChild;
+		if (first && !first.previousSibling?.textContent?.trim() && /^\s*[•◦▪‣·]\s*$/.test(first.textContent ?? "")) first.remove();
+	}
 	const title = document.querySelector("title")?.textContent?.trim() || undefined;
 	const bodyText = (document.body?.textContent ?? "").replace(/\s+/g, " ").trim();
+	// Readability changes the document it reads, so it gets a copy. It also drops tables it judges to be
+	// layout, data tables too (measured: every table of an arXiv paper), and strips a formula's LaTeX. So
+	// each data table (one with header cells or a caption, holding no table) is swapped for a paragraph
+	// of its own text behind a marker, which weighs the same in Readability's scoring, and each formula
+	// for a marker alone; both are put back afterwards. Layout tables stay Readability's to judge.
+	// The markers are fresh for each page, so a page cannot write one; each is put back at most once.
+	const nonce = randomBytes(6).toString("hex");
+	const TABLE_MARK = `MYPITABLE${nonce}T`;
+	const MATH_MARK = `MYPIMATH${nonce}M`;
+	const copy = parseHTML(document.toString()).document;
+	const tables = [...copy.querySelectorAll("table")].filter((table: any) =>
+		!table.parentElement?.closest("table") && !table.querySelector("table") && table.querySelector("th, caption") !== null);
+	tables.forEach((table: any, index) => {
+		const stand = copy.createElement("p");
+		stand.textContent = `${TABLE_MARK}${index}X ${table.textContent ?? ""}`;
+		table.replaceWith(stand);
+	});
+	const formulas = [...copy.querySelectorAll("math")];
+	formulas.forEach((formula: any, index) => formula.replaceWith(copy.createTextNode(` ${MATH_MARK}${index}X `)));
+	const restored = new Set<object>();
+	const restore = (list: any[], index: string): string | undefined => {
+		const node = list[Number(index)];
+		if (!node || restored.has(node)) return undefined;
+		restored.add(node);
+		return node.outerHTML;
+	};
 	let article: ReturnType<Readability["parse"]> = null;
 	try {
-		// Readability changes the document it reads, so it gets a copy.
-		article = new Readability(parseHTML(document.toString()).document as any, { charThreshold: 200 }).parse();
+		article = new Readability(copy as any, { charThreshold: 200 }).parse();
 	} catch {}
 	const articleText = (article?.textContent ?? "").replace(/\s+/g, " ").trim();
 	const useArticle = article?.content && articleText.length >= Math.min(bodyText.length / 2, 2000);
 	if (!useArticle) {
 		for (const node of document.querySelectorAll("header, footer, aside, form")) node.remove();
 	}
-	const markdown = tidy(convert(useArticle ? parseHTML(`<html><body>${article!.content}</body></html>`).document.body : document.body, html));
+	const content = useArticle
+		? article!.content!
+				.replace(new RegExp(`<p[^>]*>\\s*${TABLE_MARK}(\\d+)X[\\s\\S]*?</p>`, "g"), (whole: string, index: string) => restore(tables, index) ?? whole)
+				.replace(new RegExp(` ?${MATH_MARK}(\\d+)X ?`, "g"), (whole: string, index: string) => restore(formulas, index) ?? whole)
+		: undefined;
+	const markdown = tidy(convert(content === undefined ? document.body : parseHTML(`<html><body>${content}</body></html>`).document.body, html));
 	return { title: article?.title?.trim() || title, markdown: markdown || `(${url} has no readable text)` };
 }
 

@@ -462,6 +462,17 @@ re-checking each override on every bump, so `extensions/web.ts` (Pi-free work in
   their alt text; links are made absolute. Content a reader cannot see (`hidden`, `aria-hidden`,
   inline `display:none` or `visibility:hidden`) is dropped; stylesheet rules are not evaluated. PDFs through `unpdf`. Images, audio, video and archives are
   refused with their type.
+- **Tables and math:** Readability drops data tables it takes for layout (every table of an arXiv
+  paper) and strips a formula's LaTeX, so data tables (header cells or a caption, no nested table)
+  and `<math>` are set aside behind markers while it runs and put back after. Data tables become
+  GitHub-style markdown tables, written by mypi's own rule rather than a GFM plugin: Joplin's, which
+  DeepSeek Harness uses, keeps tables holding lists as raw HTML (120k characters of a Wikipedia page)
+  and repeats cells for any `colspan`. Layout tables (one row, one column, or holding a table) are
+  unwrapped into text, as is one over 64 columns or 200,000 cells (padding short rows to a huge
+  width multiplied 20 KB of HTML into 24 MB). Math becomes its LaTeX (`alttext`, a TeX annotation,
+  or Wikipedia's `data-mw`), as `$…$` or `$$…$$`. That source is text a reader does not see, the
+  same exposure as an image's alt text; past 1,000 characters the rendered formula is used instead. Checked on an arXiv paper, a Wikipedia article, a GitHub
+  repository, the Python docs, a blog post and a news index; a 5,000-row table converts in 0.4 s.
 - **Answers are data:** the answer model gets the question first and the page between `<page>`
   delimiters it cannot close, with no tools. Every result is labelled web data, and mypi's own notes
   (source, cut notice) come before the page, so a page cannot forge them.
