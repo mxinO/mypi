@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { SCHEDULED_PROMPT_KIND } from "./schedule.ts";
+import { SCHEDULED_PROMPT_KIND, unsaved } from "./schedule.ts";
 import {
 	countLap,
 	describe,
@@ -37,8 +37,12 @@ const LAP_RUNS = process.env.MYPI_GOAL_LAP_RUNS === "1";
 
 /** How long `/goal` in print or JSON mode waits for its run to start before reporting a failure. */
 const START_MS = 10_000;
-/** How soon after an aborted run a command's own event shows the abort was the command's, not Esc. */
-const COMMAND_ABORT_MS = 2000;
+/**
+ * How soon after an aborted run a command's own event shows the abort was the command's, not Esc. Pi
+ * emits it right after the abort settles (a shutdown is timed from its first handler); an Esc followed
+ * by a command the user typed takes longer than this.
+ */
+const COMMAND_ABORT_MS = 200;
 
 const CreateParams = Type.Object({
 	objective: Type.String({ description: OBJECTIVE_DESCRIPTION }),
@@ -65,6 +69,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	let registered = false;
 	let ctx: ExtensionContext | undefined;
 	let goal: Goal | undefined;
+	// This session's id, stamped on each goal it saves.
+	let owner: string | undefined;
 	const counters: LapCounters = { failed: 0, idle: 0 };
 	let lap = { tools: 0, updated: false, scheduled: false };
 	// The goal id the model has seen in a request, and the one announced in this process.
@@ -104,8 +110,8 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		reportCtx.ui.notify(text, level);
 	};
 	const save = (next: Goal | undefined) => {
-		goal = next;
-		pi.appendEntry(GOAL_KIND, next ?? { cleared: true, updatedAt: Date.now() });
+		goal = next && { ...next, owner };
+		pi.appendEntry(GOAL_KIND, goal ?? { cleared: true, updatedAt: Date.now() });
 		status();
 	};
 	// The tool stays on, goal or not: switching it on and off would change the tool list at the head of
@@ -160,10 +166,11 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	}
 
 	// The model was told to work toward the goal until it is achieved; when the user stops a goal it has
-	// seen, a hidden note says so: at its next step during a run, or with the next prompt. A later
-	// resume then restates the goal, as RPC's resume starts no turn of its own.
+	// seen or been sent, a hidden note says so: at its next step during a run, or with the next prompt.
+	// (One sent but not yet seen, a steer set mid-run, still reaches it.) A later resume then restates
+	// the goal, as RPC's resume starts no turn of its own.
 	function tellStopped(current: Goal, text: string) {
-		if (seenGoalId !== current.goalId) return;
+		if (seenGoalId !== current.goalId && announcedGoalId !== current.goalId) return;
 		pi.sendMessage(message(current, text, false), running ? { deliverAs: "steer" } : { triggerTurn: false });
 		announcedGoalId = undefined;
 	}
@@ -184,7 +191,13 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 						const next: Goal = { goalId: randomUUID(), objective: command.objective, status: "active", laps: 0, updatedAt: now, since: now };
 						resetCounters();
 						save(next);
-						return announce(next, commandCtx);
+						await announce(next, commandCtx);
+						// The TUI started no run (a compaction, no model): Pi writes a new session's file only with its
+						// first message. (In RPC the client starts the run.)
+						if (commandCtx.mode === "tui" && announcedGoalId !== next.goalId && unsaved(commandCtx)) {
+							commandCtx.ui.notify("Pi saves this session with its first message: quitting before then loses this goal.", "warning");
+						}
+						return;
 					}
 					case "pause":
 						if (goal?.status !== "active") return report(commandCtx, describe(goal), "info");
@@ -251,9 +264,12 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 
 	const restore = (startCtx: ExtensionContext, fork: boolean) => {
 		ctx = startCtx;
+		owner = startCtx.sessionManager.getSessionId();
 		goal = restoreGoal(startCtx.sessionManager.getBranch() as any[]);
 		// A fork copies the parent's records; its goal waits for the user, like tasks.ts not adopting them.
-		if (fork && goal?.status === "active") save(withStatus(goal, "paused", "copied by a fork; /goal resume continues it", Date.now()));
+		// `pi --fork` starts with reason "startup", so a goal another session saved counts too.
+		const copied = fork || (goal?.owner !== undefined && goal.owner !== owner);
+		if (copied && goal?.status === "active") save(withStatus(goal, "paused", "copied by a fork; /goal resume continues it", Date.now()));
 		resetCounters();
 		status();
 	};

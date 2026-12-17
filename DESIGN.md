@@ -393,11 +393,17 @@ gave up. `extensions/goal.ts` (rules in Pi-free `goal-core.ts`) serves plain `pi
   and after a restart the goal is restated, hidden, when the next run starts.
 - **Stale calls:** every goal message carries its `goalId`; `goal_update` is refused until a request
   has carried the current one, so a call meant for a replaced goal cannot end the new one.
-- **Stopping:** `/goal pause` or `/goal clear` on an active goal the model has seen adds a hidden
-  note saying so (a steer mid-run, otherwise read with the next prompt), since the goal's messages
+- **Stopping:** `/goal pause` or `/goal clear` on an active goal the model has seen, or has been
+  sent (a steer not yet read), adds a hidden note saying so (a steer mid-run, otherwise read with the next prompt), since the goal's messages
   told it to work until the goal is achieved.
 - **Esc** pauses the goal in the TUI. In RPC, print and JSON an abort leaves it active (an RPC
-  host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart).
+  host pauses explicitly; Pi aborts on shutdown, and a host may resume goals after a restart). The
+  TUI also aborts for `/compact`, a switch, `/fork`, `/tree` and quitting; their own event, within
+  200 ms of the abort, undoes the pause. An Esc followed later by one of them keeps it.
+- **Forks:** each goal record names the session that saved it; a session restored with another
+  session's active goal (`/fork`, or `pi --fork`, which starts as "startup") pauses it.
+- **A new session's file** is written by Pi only with its first message: `/goal` in the TUI that
+  starts no run then (a compaction, no model) warns that quitting first loses the goal.
 - **The tools are always on**, goal or not; `goal_update` refuses a call without an active goal. Switching it
   on and off with the goal changed the tool list at the head of the request, which costs a
   prompt-cache miss for the whole conversation on most models (see "Prompt cache"); ~0.35k of

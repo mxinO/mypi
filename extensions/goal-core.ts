@@ -70,6 +70,8 @@ export interface Goal {
 	 * records: none do). Schedules time themselves by their own clock, which only tests move.
 	 */
 	since?: number;
+	/** The session that saved it: a session restored with another's active goal (a fork) pauses it. */
+	owner?: string;
 }
 
 /** What a `/goal` line asks for. */
@@ -123,6 +125,7 @@ export function restoreGoal(entries: readonly any[]): Goal | undefined {
 			updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : 0,
 			...(typeof data.reason === "string" ? { reason: data.reason } : {}),
 			...(typeof data.since === "number" ? { since: data.since } : {}),
+			...(typeof data.owner === "string" ? { owner: data.owner } : {}),
 		};
 	}
 	return goal;
