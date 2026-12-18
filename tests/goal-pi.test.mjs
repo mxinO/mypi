@@ -289,3 +289,47 @@ test("a goal set in the TUI before the session has a message, with no run starte
 	await stub.command("goal", "another");
 	assert.equal(stub.notices.filter((each) => each.level === "warning").length, 1);
 });
+
+// Seen live: three "still waiting for the job" replies an hour apart, each after a subagent's report,
+// blocked a goal whose agent was working the whole time.
+async function busyGoal() {
+	const busy = { others: 0, commands: [], scheduled: [] };
+	const stub = fakePi();
+	registerGoal(stub.pi, { busy: () => busy, child: () => false });
+	await stub.emit("session_start", { reason: "startup" });
+	await stub.command("goal", "ship the fix");
+	// The loop's goal entries are returned for Pi to save, not saved by the extension.
+	let goal = stub.entries.filter((entry) => entry.type === "custom" && entry.customType === GOAL_KIND).at(-1)?.data;
+	const run = async (tools = 0) => {
+		await stub.emit("agent_start");
+		for (let i = 0; i < tools; i++) await stub.emit("tool_execution_start");
+		const result = await stub.emit("agent_before_settle", { entries: [], outcome: "ok" });
+		goal = result?.entries?.filter((entry) => entry.customType === GOAL_KIND).at(-1)?.data ?? goal;
+	};
+	return { busy, run, saved: () => goal };
+}
+
+test("no run counts as idle while a background command is running", async () => {
+	const { busy, run, saved } = await busyGoal();
+	// A new job each time, as live: each one is named to the model once, and that run used to count.
+	for (let i = 0; i < 5; i++) {
+		busy.commands = [`b${i} (the e2e job)`];
+		await run(0);
+	}
+	assert.equal(saved().status, "active");
+	busy.commands = [];
+	for (let i = 0; i < 3; i++) await run(0);
+	assert.equal(saved().status, "blocked", "with nothing running, idle runs still block it");
+});
+
+test("a run that used tools resets the idle count even when a subagent kept the loop from counting it", async () => {
+	const { busy, run, saved } = await busyGoal();
+	for (let i = 0; i < 2; i++) {
+		await run(0);
+		busy.others = 1;
+		await run(14);
+		busy.others = 0;
+	}
+	await run(0);
+	assert.equal(saved().status, "active");
+});
