@@ -23,6 +23,8 @@ export interface ChildRecord {
 	thinking?: string;
 	file?: string;
 	worktree?: { path: string; branch: string; base: string; repo: string; prefix: string; created?: boolean };
+	/** Its task has not been sent yet (stopped while it started): its next run starts with the task. */
+	unsent?: boolean;
 	/** Stopped by a parent shutdown and not yet reported. */
 	restartNotice?: boolean;
 	/** A notification the parent's shutdown kept from being delivered; delivered on the next start. */
@@ -402,9 +404,11 @@ export class Agents {
 			live.session = session;
 			const inbox = live.inbox.splice(0);
 			// A new conversation starts with the task (a continued child whose conversation was never saved
-			// starts over with it).
+			// starts over with it, and one stopped before its task went out gets it now).
+			const first = session.fresh || record.unsent;
 			const task = firstMessage(record.task, record.fork, session.lead);
-			let text = (session.fresh ? [task, ...inbox] : inbox).join("\n\n");
+			let text = (first ? [task, ...inbox] : inbox).join("\n\n");
+			if (first) record.unsent = undefined;
 			let finished = false;
 			for (;;) {
 				await session.prompt(text);

@@ -652,6 +652,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 					status: "queued",
 					runs: 0,
 					owner: hub.owner,
+					unsent: true,
 					// MCP tools are left out: one `mcp__` name in an allowlist makes Pi drop every other MCP tool.
 					// So a child has no direct MCP tool (Pi keeps them registered, inactive, under an allowlist);
 					// deferred ones it can still reach through tool_search or codemode.

@@ -398,7 +398,7 @@ for (const [kind, fork, args] of [
 	["fork", true, []],
 	["fresh child without a session file", false, ["--no-session"]],
 ]) {
-	test(`a ${kind} stopped while starting and then continued sends its own prompt`, async () => {
+	test(`a ${kind} stopped while starting and then continued gets its task and sends its own prompt`, async () => {
 		const { agent, seen } = await scripted(
 			[
 				() => ({ tool: "agent", args: { description: "stopped", prompt: "CHILD-STOP: do it.", fork } }),
@@ -421,8 +421,8 @@ for (const [kind, fork, args] of [
 		await pi.prompt("continue it", 60_000);
 		await until(() => seen["CHILD-STOP"].length >= 1, "the continued child ran");
 		const [child] = seen["CHILD-STOP"];
-		// Its first message never went out, so no harness note: its own prompt holds the note.
-		assert.ok(!said([child], "CHILD-STOP: do it."), "the task went out");
+		// Its first message never went out: it gets its task now, and its own prompt holds the note.
+		assert.ok(said([child], "CHILD-STOP: do it."), "the task never went out");
 		assert.match(text(child.messages[0]), /You are a subagent: another agent, not the user/);
 		assert.ok(!names(child).includes("agent"), names(child).join(","));
 	});
