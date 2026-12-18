@@ -330,6 +330,10 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 	pi.on("agent_before_settle", (event) => {
 		const done = lap;
 		lap = { tools: 0, updated: false, scheduled: false };
+		// A run that did something is progress, whether or not the loop counts it below. A run skipped
+		// while a subagent worked used to leave the idle count where it was, so three "still waiting"
+		// replies an hour apart, each between runs of real work, blocked a goal that was progressing.
+		if (done.tools > 0 || done.updated) counters.idle = 0;
 		if (!enabled || goal?.status !== "active" || event.continue) return;
 		// Subagents running or task messages on the way: those start the next turn.
 		const busy = host.busy(goal.since);
@@ -341,9 +345,12 @@ export function registerGoal(pi: ExtensionAPI, host: GoalHost) {
 		const unnamed = busy.commands.filter((command) => !named.has(command));
 		const unnamedScheduled = busy.scheduled.filter((id) => !named.has(id));
 		const held = !unnamed.length && !unnamedScheduled.length && waiting.length > 0;
-		// A run a schedule started still counts toward the idle limit, so a recurring check-back the
-		// goal no longer needs cannot hold it for the schedule's whole life.
-		const reason = !held || done.scheduled ? countLap(counters, { failed: event.outcome === "error", tools: done.tools, updated: done.updated }) : undefined;
+		// While a background command runs the agent is working, so no run counts toward the idle limit:
+		// "waiting for the job" is the right answer then, not a stall. Its end message starts the next
+		// turn. A run a schedule started still counts when nothing else runs, so a recurring check-back
+		// the goal no longer needs cannot hold it for the schedule's whole life.
+		const counted = busy.commands.length === 0 && (!held || done.scheduled);
+		const reason = counted ? countLap(counters, { failed: event.outcome === "error", tools: done.tools, updated: done.updated }) : undefined;
 		if (held && !reason) return void (waiting.join() !== before && status());
 		waiting = [];
 		if (reason) {
