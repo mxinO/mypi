@@ -409,7 +409,11 @@ export class Agents {
 			const first = session.fresh || record.unsent;
 			const task = firstMessage(record.task, record.fork, session.lead);
 			let text = (first ? [task, ...inbox] : inbox).join("\n\n");
-			if (first) record.unsent = undefined;
+			// Saved now: after a crash mid-run, a continuation must not send the task again.
+			if (first && record.unsent) {
+				record.unsent = undefined;
+				this.persist(record);
+			}
 			let finished = false;
 			for (;;) {
 				await session.prompt(text);

@@ -508,3 +508,12 @@ test("ids taken before their children start are never handed out twice", () => {
 	assert.notEqual(first, second);
 	assert.deepEqual([first, second], ["a1", "a2"]);
 });
+
+test("a child's task, once sent, is saved as sent before its run ends", async () => {
+	const h = harness();
+	h.agents.start(h.record("a1", { unsent: true }));
+	await settle();
+	assert.equal(h.agents.get("a1").status, "running");
+	// A crash now restores the last saved record: it must not send the task again.
+	assert.equal(h.saved.at(-1).unsent, undefined);
+});
