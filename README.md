@@ -71,6 +71,9 @@ Design and rules: [DESIGN.md](DESIGN.md).
 | After a compaction, the active goal word for word and the background tasks still running and the schedules, as Codex and Claude Code keep them | none (a note after the summary) |
 | Today's date, a note after Esc, and your login shell's functions (`conda`, `module`) in commands, like Codex | none |
 
+The guards catch an agent's mistakes; they are not a sandbox, and a command written to get past them
+may succeed. Run mypi where its tools may do what you could do yourself, or inside your own sandbox.
+
 ## Install, update, remove
 
 mypi installs with Pi's own package manager, pinned to a release tag:
