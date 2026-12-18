@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Agents, IDLE_MINUTES, TOOL_MINUTES } from "../extensions/agent-core.ts";
-import { notes } from "../extensions/agent-helpers.ts";
+import { forkStart, notes } from "../extensions/agent-helpers.ts";
 
 const settle = async () => {
 	for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -115,6 +115,15 @@ test("a model error and a failed start are reported as failures", async () => {
 	await settle();
 	assert.equal(broken.agents.get("a1").status, "failed");
 	assert.match(broken.notes[0].text, /failed: could not start: unknown model x\/y\./);
+
+	// A fork whose seed is gone never ran: nothing changed, and continuing it would fail the same way.
+	const lost = harness({ open: async () => forkStart(true, undefined) });
+	lost.agents.start(lost.record("a1"));
+	await settle();
+	assert.equal(
+		lost.notes[0].text,
+		"[Subagent a1 (task a1) never started: it was still queued when a restart discarded its copy of this conversation. None of its work was done; if the task is still needed, start a new subagent for it, forked or fresh (a fresh one needs the context restated in its prompt).]",
+	);
 
 	// A worktree made before the start failed is cleaned up, or reported when kept.
 	const finished = [];

@@ -171,10 +171,10 @@ export function firstMessage(task: string, fork: boolean | undefined, lead: stri
 /**
  * A new child's starting conversation: a fork's seed, which lives only in the parent's memory until the
  * child's session holds it. A fork whose seed is gone (queued when the parent restarted) fails rather
- * than run without the conversation its task refers to. The error is model-facing (notes.failed).
+ * than run without the conversation its task refers to; it is reported with `notes.seedLost`.
  */
 export function forkStart(fork: boolean | undefined, seed: any[] | undefined): any[] {
-	if (fork && !seed) throw new Error("the conversation it was forked from was lost in a restart before it started; start a new subagent instead");
+	if (fork && !seed) throw Object.assign(new Error("the fork's starting conversation was lost in a restart"), { seedLost: true });
 	return seed ?? [];
 }
 
@@ -209,6 +209,10 @@ export const notes = {
 	// Reviewed in two rounds by Claude Sonnet, Claude Fable, GPT and Gemini.
 	cutOff: "[Note from mypi, not part of the report: the subagent's answer was cut off at the model's output limit, so the report above is incomplete. Do not assume what is missing. Only if you need the rest, use agent_send to ask the subagent to continue from where it stopped and keep the rest brief.]",
 	failed: (who: string, error: string) => `[Subagent ${who} failed: ${error}. It may have changed files; agent_send can continue it.]`,
+	// Reviewed by Claude Sonnet, Claude Fable, GPT and Gemini. A queued fork whose seed a restart lost
+	// (see `forkStart`): it never ran, and continuing it would fail the same way.
+	seedLost: (who: string) =>
+		`[Subagent ${who} never started: it was still queued when a restart discarded its copy of this conversation. None of its work was done; if the task is still needed, start a new subagent for it, forked or fresh (a fresh one needs the context restated in its prompt).]`,
 	stoppedByUser: (who: string) => `[Subagent ${who} was stopped by the user. It may have changed files. Continue it only if the user asks.]`,
 	stopped: (who: string) => `[Subagent ${who} was stopped. It may have changed files; agent_send can continue it.]`,
 	idle: (who: string, minutes: number) =>

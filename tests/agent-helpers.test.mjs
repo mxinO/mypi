@@ -167,7 +167,5 @@ test("a new fork whose starting conversation is gone fails instead of starting e
 	const seed = [{ role: "user", content: "go" }];
 	assert.equal(forkStart(true, seed), seed);
 	assert.deepEqual(forkStart(false, undefined), []);
-	assert.throws(() => forkStart(true, undefined), {
-		message: "the conversation it was forked from was lost in a restart before it started; start a new subagent instead",
-	});
+	assert.throws(() => forkStart(true, undefined), (error) => error.seedLost === true);
 });

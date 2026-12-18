@@ -86,7 +86,8 @@ export const TOOL_MINUTES = 30;
 const MINUTE = 60_000;
 
 type StopBy = "parent" | "unconfirmed" | "user" | "shutdown";
-type Outcome = { status: "done"; report: string; cutOff?: boolean } | { status: "failed"; error: string } | { status: "stopped" };
+// `seedLost`: a fork whose starting conversation a restart lost (agent-helpers.ts's `forkStart`).
+type Outcome = { status: "done"; report: string; cutOff?: boolean } | { status: "failed"; error: string; seedLost?: boolean } | { status: "stopped" };
 
 interface Live {
 	record: ChildRecord;
@@ -430,7 +431,8 @@ export class Agents {
 		} catch (error) {
 			live.session = undefined;
 			const message = error instanceof Error ? error.message : String(error);
-			outcome = live.stop ? { status: "stopped" } : { status: "failed", error: session ? message : `could not start: ${message}` };
+			const seedLost = (error as any)?.seedLost === true;
+			outcome = live.stop ? { status: "stopped" } : { status: "failed", error: session ? message : `could not start: ${message}`, seedLost };
 		}
 		await session?.dispose().catch(() => {});
 		this.queue.release();
@@ -455,7 +457,7 @@ export class Agents {
 		const who = name(record.id, record.label);
 		let text: string | undefined;
 		if (outcome.status === "done") text = notes.finished(who, cut(outcome.report, record.file)) + (outcome.cutOff ? `\n\n${notes.cutOff}` : "");
-		else if (outcome.status === "failed") text = notes.failed(who, outcome.error);
+		else if (outcome.status === "failed") text = outcome.seedLost ? notes.seedLost(who) : notes.failed(who, outcome.error);
 		else if (by === "user") text = notes.stoppedByUser(who);
 		else if (by !== "parent" && by !== "shutdown") text = notes.stopped(who);
 		if (text && kept) text += `\n\n[${kept}]`;
