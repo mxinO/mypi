@@ -5,6 +5,14 @@
   "description": "A full-featured Pi harness: subagents, background commands, goals, todo, web tools and a command guard as Pi extensions",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mxinO/mypi.git"
+  },
+  "homepage": "https://github.com/mxinO/mypi#readme",
+  "bugs": {
+    "url": "https://github.com/mxinO/mypi/issues"
+  },
   "keywords": [
     "pi-package"
   ],
