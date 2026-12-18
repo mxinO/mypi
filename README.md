@@ -79,7 +79,7 @@ may succeed. Run mypi where its tools may do what you could do yourself, or insi
 mypi installs with Pi's own package manager, pinned to a release tag:
 
 ```sh
-pi install git:github.com/mxinO/mypi@v0.5.2
+pi install git:github.com/mxinO/mypi@v0.5.3
 ```
 
 Needs Node >= 22.19 and Pi 1.10.0 (the version the tests run on). Pi clones the repository to
