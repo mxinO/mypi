@@ -4,6 +4,7 @@
 // (openai/codex codex-rs/core/src/context/turn_aborted.rs). Pi drops a reply cut off by Esc from the
 // model's context and says nothing.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { PREFIX_KIND } from "./agent-helpers.ts";
 
 /** The custom message type of the interrupt note. */
 export const INTERRUPTED_KIND = "mypi-interrupted";
@@ -26,13 +27,20 @@ export default function (pi: ExtensionAPI) {
 	// The date a session's prompt shows is the one of its first run, and stays: Pi rebuilds the
 	// leading prompt when a section changes (for models that take no system message mid-conversation,
 	// the default), which misses the prompt cache for the whole conversation. A new day is told in a
-	// hidden message after the conversation instead, as Claude Code and Codex do.
+	// hidden message after the conversation instead, as Claude Code and Codex do. A subagent sharing its
+	// parent's prompt (agent.ts) shows the parent's date, saved in its prefix entry, and is told today's
+	// the same way; a day its conversation already told (a fork's copied history) is not told again.
 	let shown: string | undefined;
 	let told: string | undefined;
-	pi.on("before_agent_start", (event) => {
+	pi.on("before_agent_start", (event, ctx) => {
 		const today = dateText();
-		shown ??= today;
-		event.systemPromptOptions.sections.date = shown;
+		if (shown === undefined) {
+			const prefix = (ctx.sessionManager.getEntries() as any[]).findLast((entry) => entry.type === "custom" && entry.customType === PREFIX_KIND);
+			shown = typeof prefix?.data?.date === "string" ? (prefix.data.date as string) : today;
+			const last = (ctx.sessionManager.buildSessionProjection().messages as any[]).findLast((message) => message.role === "custom" && message.customType === DATE_KIND);
+			if (typeof last?.content === "string") told = last.content;
+		}
+		event.systemPromptOptions.sections.date = shown!;
 		if (today === shown || today === told) return;
 		told = today;
 		return { message: { customType: DATE_KIND, content: today, display: false } };

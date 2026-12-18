@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { dateText } from "../extensions/context.ts";
 import { fakeModel, lastToolResult } from "./helpers/fake-model.mjs";
 import { makeAgentDir, REPO_DIR, startMypi } from "./helpers/probe.mjs";
 
@@ -322,21 +323,30 @@ test("a fresh child shares a parent prompt whose sections came in another order 
 	samePrefix(seen["CHILD-ORDER"][0], parent, "reordered sections");
 });
 
-test("a fresh child of a parent whose date is another day's sends its own prompt", async () => {
-	const { agent, seen } = await scripted(
-		[() => ({ tool: "agent", args: { description: "dated", prompt: "CHILD-DATED: look." } }), () => ({ text: "started" })],
-		{ "CHILD-DATED": [() => ({ text: "looked" })] },
-	);
-	const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "stale-date.ts")] });
-	cleanups.push(() => pi.close());
-	await pi.request({ type: "get_state" }, 60_000);
-	await pi.prompt("go", 60_000);
-	await until(() => said(seen.parent, "Subagent a1 (dated) finished"), "the child reported");
-	assert.match(text(seen.parent[0].messages[0]), /2001-01-01/);
-	const [child] = seen["CHILD-DATED"];
-	assert.doesNotMatch(text(child.messages[0]), /2001-01-01/);
-	assert.match(text(child.messages[0]), /You are a subagent/);
-});
+for (const fork of [false, true]) {
+	test(`a ${fork ? "fork" : "fresh child"} of a parent started on another day shares its prefix and is told today's date once`, async () => {
+		const { agent, seen } = await scripted(
+			[
+				() => ({ tool: "bash", args: { command: "echo hi" } }),
+				() => ({ tool: "agent", args: { description: "dated", prompt: "CHILD-DATED: look.", fork } }),
+				() => ({ text: "started" }),
+			],
+			{ "CHILD-DATED": [() => ({ text: "looked" })] },
+		);
+		const pi = startMypi({ agent, extraArgs: ["-e", join(REPO_DIR, "tests", "fixtures", "stale-date.ts")] });
+		cleanups.push(() => pi.close());
+		await pi.request({ type: "get_state" }, 60_000);
+		await pi.prompt("go", 60_000);
+		await until(() => said(seen.parent, "Subagent a1 (dated) finished"), "the child reported");
+		const parent = issuing(seen.parent, "CHILD-DATED");
+		assert.match(text(parent.messages[0]), /2001-01-01/);
+		const [child] = seen["CHILD-DATED"];
+		samePrefix(child, parent, "another day");
+		// A fork has the parent's own new-day message; a fresh child gets one of its own.
+		const today = child.messages.filter((message) => text(message) === dateText());
+		assert.equal(today.length, 1, JSON.stringify(child.messages.map((message) => text(message).slice(0, 60))));
+	});
+}
 
 test("a direct MCP tool of the parent is named unavailable to the child, and fails there", async () => {
 	const { agent, seen } = await scripted(

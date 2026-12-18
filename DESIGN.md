@@ -186,11 +186,15 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   registered in it, such as the goal tools; not MCP's resource tools, which register when a server
   connects). For a fork it replaces the fork framing. A call to such a tool fails with Pi's "Tool X
   not found", checked before validation and hooks, so read-only still holds.
+  The date is the parent's: a session keeps its first day's date in its prompt and tells a new day
+  in a hidden message (context.ts), so a sharing child's prompt shows the date the parent's does
+  (saved as `date` in the entry, so a reopened child keeps it) and the child is told today's date
+  the same way, unless its history already told it (a fork's copy of the parent's message).
   No swap, the child's own head and note as before: on another model, also when an extension moves
   the child there; when, at the first request, the child's prompt sections differ from the parent's
   in anything but its own (`subagent`, `tools`, `rules`; for a fork, its first system message may
-  patch only these), so a date, model, AGENTS.md or skills changed since the parent built its prompt
-  (a child queued over midnight, an AGENTS.md edited meanwhile) are not replaced; in a worktree (the parent's prompt names the parent's directory, where the
+  patch only these), so a model, AGENTS.md or skills changed since the parent built its prompt (an
+  AGENTS.md edited while it was queued) are not replaced; in a worktree (the parent's prompt names the parent's directory, where the
   child's edits must not go); when the parent's prompt is forced by an extension
   (`before_agent_start` returning `systemPrompt`: its effective prompt is not its system messages'
   parts, compared without regard to section order, since Pi builds the prompt in its own order and

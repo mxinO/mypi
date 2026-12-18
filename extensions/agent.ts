@@ -234,6 +234,8 @@ interface Prefix {
 	T0: number;
 	/** The parent's model: a child moved to another (by an extension) sends its own prefix. */
 	model?: string;
+	/** The date the parent's prompt shows, which the child's shows too (context.ts tells it today's). */
+	date?: string;
 	/** The note leading the child's first message: no swap once no user message carries it. */
 	note?: string;
 	/** The parent's declared tools the note names as unavailable. */
@@ -333,7 +335,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 	const seeds = new Map<string, any[]>();
 	// Children that may share their parent's prefix: the parent's model and, for a fresh child, its
 	// system messages when it was started; until the child's session holds them.
-	const plans = new Map<string, { model?: string; replacement: any[] }>();
+	const plans = new Map<string, { model?: string; date?: string; replacement: any[] }>();
 
 	const childDir = (ctx = hub.ctx) =>
 		ctx?.sessionManager.getSessionFile() ? join(ctx.sessionManager.getSessionDir(), `${ctx.sessionManager.getSessionId()}.agents`) : undefined;
@@ -494,7 +496,7 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				// server connects, after this (if they are not declared by the first request, the pin fails).
 				const unavailable = declared.filter((tool) => !allowlist.includes(tool) || (!own.includes(tool) && !MCP_RESOURCE_TOOLS.includes(tool)));
 				lead = leadNote(record.fork, childNote({ ...record, fork: undefined }), unavailable);
-				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), model: record.model, note: lead, unavailable, replacement: plan.replacement } satisfies Prefix);
+				sessionManager.appendCustomEntry(PREFIX_KIND, { T0: Date.now(), model: record.model, date: plan.date, note: lead, unavailable, replacement: plan.replacement } satisfies Prefix);
 			}
 		}
 		const file = sessionManager.getSessionFile();
@@ -643,7 +645,8 @@ export function registerSubagents(pi: ExtensionAPI, hub: Hub): Agents {
 				// codemode's "only" mode leaves declarations out of them; neither is shared.
 				const hidden = (pi.getSettings() as any).codemode?.mode === "only";
 				if (hub.system?.length && !hidden && samePrompt(toolCtx.getSystemPrompt(), hub.system)) {
-					plans.set(id, { model: own, replacement: params.fork ? [] : structuredClone(hub.system) });
+					const date = /^<date>\n([\s\S]*)\n<\/date>$/.exec(getCurrentSystemMessage(hub.system)?.sections?.date ?? "")?.[1];
+					plans.set(id, { model: own, date, replacement: params.fork ? [] : structuredClone(hub.system) });
 				}
 				agents.start({
 					id,
