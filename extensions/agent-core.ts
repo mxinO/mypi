@@ -23,6 +23,8 @@ export interface ChildRecord {
 	thinking?: string;
 	file?: string;
 	worktree?: { path: string; branch: string; base: string; repo: string; prefix: string; created?: boolean };
+	/** Its task has not been sent yet (stopped while it started): its next run starts with the task. */
+	unsent?: boolean;
 	/** Stopped by a parent shutdown and not yet reported. */
 	restartNotice?: boolean;
 	/** A notification the parent's shutdown kept from being delivered; delivered on the next start. */
@@ -84,7 +86,8 @@ export const TOOL_MINUTES = 30;
 const MINUTE = 60_000;
 
 type StopBy = "parent" | "unconfirmed" | "user" | "shutdown";
-type Outcome = { status: "done"; report: string; cutOff?: boolean } | { status: "failed"; error: string } | { status: "stopped" };
+// `seedLost`: a fork whose starting conversation a restart lost (agent-helpers.ts's `forkStart`).
+type Outcome = { status: "done"; report: string; cutOff?: boolean } | { status: "failed"; error: string; seedLost?: boolean } | { status: "stopped" };
 
 interface Live {
 	record: ChildRecord;
@@ -402,9 +405,15 @@ export class Agents {
 			live.session = session;
 			const inbox = live.inbox.splice(0);
 			// A new conversation starts with the task (a continued child whose conversation was never saved
-			// starts over with it).
+			// starts over with it, and one stopped before its task went out gets it now).
+			const first = session.fresh || record.unsent;
 			const task = firstMessage(record.task, record.fork, session.lead);
-			let text = (session.fresh ? [task, ...inbox] : inbox).join("\n\n");
+			let text = (first ? [task, ...inbox] : inbox).join("\n\n");
+			// Saved now: after a crash mid-run, a continuation must not send the task again.
+			if (first && record.unsent) {
+				record.unsent = undefined;
+				this.persist(record);
+			}
 			let finished = false;
 			for (;;) {
 				await session.prompt(text);
@@ -426,7 +435,8 @@ export class Agents {
 		} catch (error) {
 			live.session = undefined;
 			const message = error instanceof Error ? error.message : String(error);
-			outcome = live.stop ? { status: "stopped" } : { status: "failed", error: session ? message : `could not start: ${message}` };
+			const seedLost = (error as any)?.seedLost === true;
+			outcome = live.stop ? { status: "stopped" } : { status: "failed", error: session ? message : `could not start: ${message}`, seedLost };
 		}
 		await session?.dispose().catch(() => {});
 		this.queue.release();
@@ -451,7 +461,7 @@ export class Agents {
 		const who = name(record.id, record.label);
 		let text: string | undefined;
 		if (outcome.status === "done") text = notes.finished(who, cut(outcome.report, record.file)) + (outcome.cutOff ? `\n\n${notes.cutOff}` : "");
-		else if (outcome.status === "failed") text = notes.failed(who, outcome.error);
+		else if (outcome.status === "failed") text = outcome.seedLost ? notes.seedLost(who) : notes.failed(who, outcome.error);
 		else if (by === "user") text = notes.stoppedByUser(who);
 		else if (by !== "parent" && by !== "shutdown") text = notes.stopped(who);
 		if (text && kept) text += `\n\n[${kept}]`;

@@ -118,7 +118,11 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
 - **No lost message.** A message to a running child is queued with Pi's steer; before a run ends,
   every pending send is awaited and anything left in the child's queue (or arriving while it ends)
   starts another prompt or run. `interrupt` aborts the step and handles the message in the same
-  run. A queued child takes its messages with its task.
+  run. A queued child takes its messages with its task. A child stopped before its task went out
+  (while it started) gets the task with the message that continues it: its record marks the task
+  unsent until a run sends it. A queued fork whose seed (kept in the parent's memory until the
+  child's session holds it) was lost in a restart fails, rather than run without the conversation
+  its task refers to.
 - **Confirmed delivery.** A notification is pending until its message appears in the parent's
   transcript (`message_end`). After each parent run it is sent again: Esc and RPC's `clear_queue`
   drop queued messages, and one sent as a run ends can miss it. After Esc it is added without
@@ -161,12 +165,16 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   fresh child, all the parent's system messages as its latest request carried them (captured by a
   handler registered after the compaction note's, snapshotted when `agent` runs). The child's
   session keeps this as a `mypi-agent-prefix` entry: `T0` (when the child was created), the
-  parent's `model`, the `marker` (the timestamp of the first system message from `T0` on, pinned
-  once at the first request, so a continued child sends the same prefix) with a `fingerprint` of
-  that message, the `replacement`, and `disabled`. A request is swapped only on that model and only
-  while its marked message matches the fingerprint: a `context` handler that changes the
+  parent's `model`, the `note` leading the child's first message, the `unavailable` tools it names,
+  the `marker` (the timestamp of the first system message from `T0` on, pinned once at the first
+  request, so a continued child sends the same prefix) with a `fingerprint` of that message, the
+  `replacement`, and `disabled`. Every rule only ever stops the sharing, and an entry missing a field
+  (one mypi v0.5.0 wrote) is neither pinned nor swapped. A request is swapped only on that model,
+  only while its marked message matches the fingerprint (a `context` handler that changes the
   conversation makes Pi fold every system message into one that keeps the first one's timestamp,
-  and swapping that would undo the child's later state; such a request just misses the cache. Later
+  and swapping that would undo the child's later state), and only while a user message still
+  carries the note (a context edit or pruning that took it away would leave the child without its
+  instructions); such a request just misses the cache. Later
   system messages (a tool loaded mid-run) stay, after the shared prefix; after the child's own
   compaction the marked message is gone and the child's own head is sent.
   The note stays in the child's system prompt, in a `subagent` section of its own (Pi leaves prompt
@@ -178,24 +186,38 @@ child had none of mypi (no guard, no rule, no web; checked live: a child deleted
   registered in it, such as the goal tools; not MCP's resource tools, which register when a server
   connects). For a fork it replaces the fork framing. A call to such a tool fails with Pi's "Tool X
   not found", checked before validation and hooks, so read-only still holds.
+  The date is the parent's: a session keeps its first day's date in its prompt and tells a new day
+  in a hidden message (context.ts), so a sharing child's prompt shows the date the parent's does
+  (saved as `date` in the entry, so a reopened child keeps it) and the child is told today's date
+  the same way, unless its history already told it (a fork's copy of the parent's message).
   No swap, the child's own head and note as before: on another model, also when an extension moves
-  the child there; in a worktree (the parent's prompt names the parent's directory, where the
+  the child there; when, at the first request, the child's prompt sections differ from the parent's
+  in anything but its own (`subagent`, `tools`, `rules`; for a fork, its first system message may
+  patch only these), so a model, AGENTS.md or skills changed since the parent built its prompt (an
+  AGENTS.md edited while it was queued) are not replaced; in a worktree (the parent's prompt names the parent's directory, where the
   child's edits must not go); when the parent's prompt is forced by an extension
   (`before_agent_start` returning `systemPrompt`: its effective prompt is not its system messages'
   parts, compared without regard to section order, since Pi builds the prompt in its own order and
   the transcript replays sections in the order they came); with codemode's `only` mode set (its
   `prepareLoadout` hides declarations after the context handlers, where neither side sees them);
-  for a fresh child when the parent's date section is not today's (a session keeps its first day's
-  date and tells a new day in its history, which a fresh child lacks); when the parent does not
-  declare every tool the child has, the same way; when a handler before the swap changed the marked
-  message from what the session holds; when the message after the marked one does not lead with the
-  harness note (a child stopped while opening, then continued: its first message never went out);
+  when the parent does not declare every tool the child has, the same way, or the child does not
+  declare, the same way, every parent tool the note does not name (a tool turned off as its run
+  started, an MCP resource tool not active by then); when the session does not hold the marked
+  message as the request has it (a handler before the swap changed or rebuilt it); when the message
+  after the marked one does not lead with the saved note (a child stopped while opening, then
+  continued: its first message never went out);
   and for a fork whose seed a compaction replaced before its first request. Each is decided once,
   before the first request, and kept.
   A fork's history still differs from the parent's request where the parent's requests are shaped
   after the projection, on purpose: subagent notifications are left out (they are about the parent's
   children) and so is the compaction note (it restates the parent's goal and tasks), so the shared
   prefix ends there. Session affinity (`prompt_cache_key`) is not shared.
+  Known limits: an extension that forces a child's prompt (`before_agent_start` returning
+  `systemPrompt`) replaces the child's sections, its `subagent` note included, as it would any
+  session's. A fork's seed is the parent's stored conversation: what a `context` handler hides from
+  the parent's requests (say, a message it recognizes by entry id) is in the seed under new ids, and
+  can reach the child's. The model check compares the selected models: under a virtual model that
+  routes each request, parent and child may be served by different models.
 - Not included: named agent types, nested subagents. A child has no UI, so a plugin's
   confirm-gated actions are refused in it; a parent started with `--api-key` or on a llama.cpp model cannot
   pass that to a child.
